@@ -3,26 +3,78 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"mai/memory"
 )
 
+const version = "0.1.0"
+
+func usage() {
+	fmt.Fprintln(os.Stderr, `Usage: mai index <path>
+       mai watch <path>
+       mai search <query>
+       mai status
+       mai serve`)
+	os.Exit(1)
+}
+
+// $MAI_DB, or $XDG_DATA_HOME/mai/mai.db, so every project shares one index wherever mai runs
+func dbPath() (string, error) {
+	if p := os.Getenv("MAI_DB"); p != "" {
+		return p, nil
+	}
+	data := os.Getenv("XDG_DATA_HOME")
+	if data == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		data = filepath.Join(home, ".local", "share")
+	}
+	dir := filepath.Join(data, "mai")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "mai.db"), nil
+}
 
 func main() {
-	if len(os.Args) < 3 {
-		fmt.Println("Usage: ./mai <ingest|search> <path|query>")
-		return
+	if len(os.Args) < 2 {
+		usage()
+	}
+	mode := os.Args[1]
+	target := ""
+	switch mode {
+	case "index", "watch", "search":
+		if len(os.Args) < 3 {
+			usage()
+		}
+		target = os.Args[2]
+	case "status", "serve":
+	default:
+		usage()
 	}
 
-	db, err := memory.InitDB("mai.db")
+	path, err := dbPath()
 	if err != nil {
-		fmt.Printf("DB Error: %v\n", err)
-		return
+		fmt.Fprintf(os.Stderr, "DB Error: %v\n", err)
+		os.Exit(1)
+	}
+	db, err := memory.InitDB(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "DB Error: %v\n", err)
+		os.Exit(1)
 	}
 	defer db.Close()
 
-	mode := os.Args[1]
-	target := os.Args[2]
+	// Store absolute paths, so results point at the file from any directory
+	if mode == "index" || mode == "watch" {
+		if target, err = filepath.Abs(target); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
 
 	switch mode {
 	case "index":
@@ -33,35 +85,26 @@ func main() {
 		}
 
 		if info.IsDir() {
-			fmt.Printf("Ingesting directory: %s\n", target)
+			fmt.Printf("Indexing directory: %s\n", target)
 			memory.IndexRecursive(db, target)
 		} else {
 			memory.IndexFile(db, target)
 		}
-
 	case "search":
-		memory.CheckSync(db)
-		results, err := memory.HybridSearch(db, target, 20)
+		out, err := search(db, SearchArgs{Query: target})
 		if err != nil {
 			fmt.Printf("Search error: %v\n", err)
 			return
 		}
-
-		fmt.Println("Thinking...")
-		answer, err := AskMai(target, results)
-		if err != nil {
-			fmt.Printf("Reasoning error: %v\n", err)
-			for _, r := range results {
-				fmt.Printf("\n[From %s] (Dist: %.4f)\n%s\n", r.Path, r.Distance, r.Content)
-			}
-			return
-		}
-
-		fmt.Printf("\n--- Mai's Analysis ---\n%s\n", answer)
+		fmt.Print(out)
 	case "watch":
-		StartWatcher("mai.db", target)
+		StartWatcher(db, target)
 	case "status":
 		memory.CheckSync(db)
+	case "serve":
+		if err := Serve(db); err != nil {
+			fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
+			os.Exit(1)
+		}
 	}
-
 }

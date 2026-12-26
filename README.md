@@ -1,0 +1,63 @@
+# mai
+mai (My AI) is an MCP server that lets coding agents like Claude Code and Codex search your code across all of your projects, not only the one they are working in.
+
+Ask the agent "how did I read the battery in my other bar?" or "where have I written a Wayland client before?" and it finds the function in another repo, with its path, without leaving the project you are in.
+
+# Features
+- One local index for all of your projects, stored in `~/.local/share/mai/mai.db`
+- Splits C and Go code into functions, methods, structs and types with tree-sitter
+- Keyword search with SQLite FTS5, ranked by BM25. It matches inside names too, so `battery` finds `getBattery`
+- Ranks a file higher when the query names it, like `bbb.c`
+- Limit a search to one project or directory
+- Re-indexes files as you save them in watch mode
+- Nothing to run besides mai, and nothing leaves your machine except the results the agent asks for
+
+# Usage
+```sh
+mai index <path>   # Index a project, or a folder of projects
+mai watch <path>   # Re-index files under <path> when they change
+mai search <query> # Search from the terminal
+mai status         # Check that the indexes are in sync
+mai serve          # Run the MCP server on stdin and stdout
+```
+
+Index your projects once, then add mai to your agent:
+```sh
+mai index ~/.nky/git
+claude mcp add --scope user mai -- mai serve # Claude Code
+codex mcp add mai -- mai serve               # Codex
+```
+
+The agent gets one tool, `search`:
+| Argument | Meaning |
+|---|---|
+| `query` | Words the code would contain, like names of functions, types or files |
+| `path` | Only search under this directory (optional) |
+| `limit` | How many results, 10 by default (optional) |
+
+Each result is a whole function or type with the absolute path of its file. Long ones are cut at 80 lines.
+
+# Configuration
+- `MAI_DB` sets where the index is kept, `$XDG_DATA_HOME/mai/mai.db` by default (`~/.local/share/mai/mai.db`).
+
+# Dependencies
+- go (to build)
+- gcc (for sqlite and tree-sitter)
+
+# Building
+You will need to run these with elevated privileges.
+```
+$ go build -tags sqlite_fts5
+# install -Dm755 mai /usr/local/bin/mai
+```
+
+# Not supported
+- Languages other than C and Go: their files are read with the C grammar, so most give no results
+- Line numbers in results
+- Search by meaning: a query only finds code that contains its words. Words shorter than 3 characters are ignored
+
+# Contributions
+Contributions are welcomed, feel free to open a pull request.
+
+# License
+This project is licensed under the GNU Public License v3.0. See [LICENSE](https://github.com/night0721/mai/blob/master/LICENSE) for more information.

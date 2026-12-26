@@ -18,40 +18,40 @@ type Chunk struct {
 }
 
 var IgnoredDirs = map[string]bool{
-	".git": true,
+	".git":         true,
 	"node_modules": true,
-	"build": true,
-	"dist": true,
-	"bin": true,
-	"obj": true,
-	"vendor": true,
+	"build":        true,
+	"dist":         true,
+	"bin":          true,
+	"obj":          true,
+	"vendor":       true,
 }
 
 var CodeExtensions = map[string]bool{
-	".c": true,
-	".cpp": true,
-	".h": true,
-	".hpp": true,
-	".go": true,
-	".py": true,
+	".c":    true,
+	".cpp":  true,
+	".h":    true,
+	".hpp":  true,
+	".go":   true,
+	".py":   true,
 	".java": true,
-	".kt": true,
-	".kts": true,
-	".js": true,
-	".ts": true,
-	".tsx": true,
-	".jsx": true,
-	".rs": true,
-	".cs": true,
-	".css": true,
+	".kt":   true,
+	".kts":  true,
+	".js":   true,
+	".ts":   true,
+	".tsx":  true,
+	".jsx":  true,
+	".rs":   true,
+	".cs":   true,
+	".css":  true,
 	".scss": true,
 	".html": true,
-	".lua": true,
-	".sh": true,
-	".md": true,
+	".lua":  true,
+	".sh":   true,
+	".md":   true,
 	".json": true,
 	".yaml": true,
-	".yml": true,
+	".yml":  true,
 }
 
 func IndexRecursive(db *sql.DB, root string) {
@@ -95,24 +95,11 @@ func IndexFile(db *sql.DB, path string) {
 	}
 
 	chunks := scan(ext, code)
-	fmt.Printf("Ingesting %d chunks from %s...\n", len(chunks), path)
+	fmt.Printf("Indexing %d chunks from %s...\n", len(chunks), path)
 	for _, c := range chunks {
-		vec64, err := GetEmbedding(c.Content)
-		if err != nil {
-			fmt.Printf("Embedding error: %v\n", err)
-			continue
-		}
-
-		vec32 := make([]float32, len(vec64))
-		for i, v := range vec64 {
-			vec32[i] = float32(v)
-		}
-
-		err = SaveChunk(db, path, c.Kind, c.Content, vec32)
-		if err != nil {
+		if err := SaveChunk(db, path, c.Kind, c.Content); err != nil {
 			fmt.Printf("Save error: %v\n", err)
 		}
-
 	}
 }
 

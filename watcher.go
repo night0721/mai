@@ -1,26 +1,25 @@
 package main
 
 import (
+	"database/sql"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
-	"os"
 
 	"mai/memory"
 
 	"github.com/fsnotify/fsnotify"
 )
 
-func StartWatcher(dbPath string, projectRoot string) {
+func StartWatcher(db *sql.DB, projectRoot string) {
 	watcher, _ := fsnotify.NewWatcher()
 	defer watcher.Close()
-
-	db, _ := memory.InitDB(dbPath)
 
 	println("%s\n", projectRoot)
 	filepath.Walk(projectRoot, func(path string, info os.FileInfo, err error) error {
 		if info.IsDir() && !memory.IgnoredDirs[info.Name()] {
-				return watcher.Add(path)
+			return watcher.Add(path)
 		}
 		return nil
 	})
@@ -30,7 +29,9 @@ func StartWatcher(dbPath string, projectRoot string) {
 	for {
 		select {
 		case event, ok := <-watcher.Events:
-			if !ok { return }
+			if !ok {
+				return
+			}
 			if event.Has(fsnotify.Write) {
 				ext := filepath.Ext(event.Name)
 				// Only re-index code files
@@ -40,7 +41,9 @@ func StartWatcher(dbPath string, projectRoot string) {
 				}
 			}
 		case err, ok := <-watcher.Errors:
-			if !ok { return }
+			if !ok {
+				return
+			}
 			log.Println("Watcher error:", err)
 		}
 	}

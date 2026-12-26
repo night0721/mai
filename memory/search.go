@@ -2,56 +2,52 @@ package memory
 
 import (
 	"database/sql"
-	"fmt"
-	"sort"
 	"regexp"
 	"strings"
-
-	sqlite_vec "github.com/asg017/sqlite-vec-go-bindings/cgo"
 )
 
 type SearchResult struct {
-	Content  string
-	Path     string
-	Distance float64
-	Score    float64
+	Content string
+	Path    string
+	Kind    string
+}
+
+var wordRe = regexp.MustCompile(`[A-Za-z0-9_]+`)
+var fileRe = regexp.MustCompile(`([a-zA-Z0-9_-]+\.[a-z]+)`)
+
+/*
+Quotes every word so that dots, quotes and other FTS5 syntax in a query can't break it.
+The trigram tokenizer can't match words shorter than 3 characters, so they are left out.
+*/
+func ftsQuery(query string) string {
+	var words []string
+	for _, w := range wordRe.FindAllString(query, -1) {
+		if len(w) >= 3 {
+			words = append(words, `"`+w+`"`)
+		}
+	}
+	return strings.Join(words, " OR ")
 }
 
 /*
-Searches the memory database using a hybrid approach that combines vector similarity and keyword matching.
-1. Vector Search: Retrieves candidates based on cosine similarity of embeddings.
-2. Keyword Search: Retrieves candidates based on exact keyword matches using FTS5.
-3. Reciprocal Rank Fusion (RRF): Combines the two sets of results into a single ranked list.
+Searches the chunks by keyword with FTS5, best match first by BM25.
+Chunks from a file named in the query, like bbb.c, come first.
+A non-empty scope only keeps chunks whose path starts with it.
 */
-
-func SearchMemory(db *sql.DB, queryText string, topK int) ([]SearchResult, error) {
-	queryVec, err := GetEmbedding(queryText)
-	if err != nil {
-		return nil, fmt.Errorf("embedding failed: %w", err)
+func Search(db *sql.DB, query, scope string, topK int) ([]SearchResult, error) {
+	match := ftsQuery(query)
+	if match == "" {
+		return nil, nil
 	}
-
-	// Convert float64 to float32
-	vec32 := make([]float32, len(queryVec))
-	for i, v := range queryVec {
-		vec32[i] = float32(v)
-	}
-
-	queryBlob, err := sqlite_vec.SerializeFloat32(vec32)
-	if err != nil {
-		return nil, err
-	}
+	file := fileRe.FindString(query)
 
 	rows, err := db.Query(`
-		SELECT 
-			c.content, 
-			c.path, 
-			v.distance 
-		FROM vec_chunks v
-		JOIN chunks c ON v.chunk_id = c.id
-		WHERE v.embedding MATCH ? AND k = ?
-		ORDER BY v.distance ASC`, 
-		queryBlob, topK)
-	
+		SELECT c.content, c.path, c.kind
+		FROM fts_chunks f
+		JOIN chunks c ON f.rowid = c.id
+		WHERE fts_chunks MATCH ? AND (? = '' OR substr(c.path, 1, length(?)) = ?)
+		ORDER BY (? != '' AND instr(c.path, ?) > 0) DESC, f.rank
+		LIMIT ?`, match, scope, scope, scope, file, file, topK)
 	if err != nil {
 		return nil, err
 	}
@@ -60,89 +56,10 @@ func SearchMemory(db *sql.DB, queryText string, topK int) ([]SearchResult, error
 	var results []SearchResult
 	for rows.Next() {
 		var res SearchResult
-		if err := rows.Scan(&res.Content, &res.Path, &res.Distance); err != nil {
+		if err := rows.Scan(&res.Content, &res.Path, &res.Kind); err != nil {
 			return nil, err
 		}
 		results = append(results, res)
 	}
-
-	return results, nil
-}
-
-func HybridSearch(db *sql.DB, query string, topK int) ([]SearchResult, error) {
-	re := regexp.MustCompile(`([a-zA-Z0-9_-]+\.[a-z]+)`)
-    pathMatch := re.FindString(query)
-	vecResults, err := SearchMemory(db, query, topK*10)
-
-	if err != nil {
-		return nil, err
-	}
-
-	rows, err := db.Query(`
-		SELECT c.content, c.path
-		FROM fts_chunks f
-		JOIN chunks c ON f.rowid = c.id
-		WHERE fts_chunks MATCH ? 
-		LIMIT ?`, query, topK*2)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var ftsResults []SearchResult
-	for rows.Next() {
-		var res SearchResult
-		if err := rows.Scan(&res.Content, &res.Path); err != nil {
-			continue
-		}
-		ftsResults = append(ftsResults, res)
-	}
-
-	// Reciprocal Rank Fusion (RRF)
-	// k=60 "smoothing" constant
-	k := 60.0
-	scores := make(map[string]*SearchResult)
-	
-	applyBoost := func(res *SearchResult, rank int) float64 {
-        score := 1.0 / (k + float64(rank+1))
-        if pathMatch != "" && strings.Contains(res.Path, pathMatch) {
-            score *= 10.0 
-        }
-        return score
-    }
-
-    for i, res := range vecResults {
-        if _, ok := scores[res.Content]; !ok {
-            scores[res.Content] = &res
-        }
-        scores[res.Content].Score += applyBoost(scores[res.Content], i)
-    }
-
-    for i, res := range ftsResults {
-        if _, ok := scores[res.Content]; !ok {
-            scores[res.Content] = &res
-        }
-        scores[res.Content].Score += applyBoost(scores[res.Content], i)
-    }
-
-	var fused []SearchResult
-	for _, res := range scores {
-		fused = append(fused, *res)
-	}
-
-	sort.Slice(fused, func(i, j int) bool {
-		return fused[i].Score > fused[j].Score
-	})
-
-	fmt.Printf("\n--- Debug: Fused Top %d ---\n", topK)
-	limit := len(fused)
-	if limit > 5 { limit = 5 }
-	for i := 0; i < limit; i++ {
-		fmt.Printf("[Score: %.4f] [%s]\n", fused[i].Score, fused[i].Path)
-	}
-	if len(fused) > topK {
-		return fused[:topK], nil
-	}
-
-	return fused, nil
+	return results, rows.Err()
 }
