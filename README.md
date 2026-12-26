@@ -9,7 +9,7 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 - Keyword search with SQLite FTS5, ranked by BM25. It matches inside names too, so `battery` finds `getBattery`
 - Ranks a file higher when the query names it, like `bbb.c`
 - Limit a search to one project or directory
-- Re-indexes files as you save them in watch mode
+- Re-indexes files as you save them in watch mode, and forgets deleted ones. `mai index` does the same for what changed since
 - Nothing to run besides mai, and nothing leaves your machine except the results the agent asks for
 
 # Usage

@@ -17,10 +17,13 @@ func StartWatcher(db *sql.DB, projectRoot string) {
 
 	println("%s\n", projectRoot)
 	filepath.Walk(projectRoot, func(path string, info os.FileInfo, err error) error {
-		if info.IsDir() && !memory.IgnoredDirs[info.Name()] {
-			return watcher.Add(path)
+		if err != nil || !info.IsDir() {
+			return err
 		}
-		return nil
+		if memory.IgnoredDirs[info.Name()] {
+			return filepath.SkipDir
+		}
+		return watcher.Add(path)
 	})
 
 	log.Printf("Mai is watching for changes in: %s", projectRoot)
@@ -31,12 +34,17 @@ func StartWatcher(db *sql.DB, projectRoot string) {
 			if !ok {
 				return
 			}
-			if event.Has(fsnotify.Write) {
-				// Only re-index code files
-				if memory.Supported(event.Name) {
-					log.Printf("File modified: %s. Re-indexing...", event.Name)
-					memory.IndexFile(db, event.Name)
-				}
+			// Only re-index code files
+			if !memory.Supported(event.Name) {
+				break
+			}
+			// Many editors save by writing a new file and renaming it over the old one
+			if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) {
+				log.Printf("File modified: %s. Re-indexing...", event.Name)
+				memory.IndexFile(db, event.Name)
+			} else if event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
+				log.Printf("File removed: %s. Forgetting it...", event.Name)
+				memory.RemoveFile(db, event.Name)
 			}
 		case err, ok := <-watcher.Errors:
 			if !ok {

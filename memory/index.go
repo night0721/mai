@@ -117,7 +117,9 @@ func Supported(path string) bool {
 	return CodeExtensions[strings.ToLower(filepath.Ext(path))] != nil
 }
 
+// Indexes every file under root again, and forgets the ones that are gone
 func IndexRecursive(db *sql.DB, root string) {
+	seen := make(map[string]bool)
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -134,6 +136,7 @@ func IndexRecursive(db *sql.DB, root string) {
 			return nil
 		}
 
+		seen[path] = true
 		fmt.Printf("  -> Processing %s\n", path)
 		IndexFile(db, path)
 		return nil
@@ -141,9 +144,14 @@ func IndexRecursive(db *sql.DB, root string) {
 
 	if err != nil {
 		fmt.Printf("Walk error: %v\n", err)
+		return
+	}
+	if err := RemoveMissing(db, root, seen); err != nil {
+		fmt.Printf("Remove error: %v\n", err)
 	}
 }
 
+// Replaces the chunks of the file at path with ones from what it holds now
 func IndexFile(db *sql.DB, path string) {
 	grammar := CodeExtensions[strings.ToLower(filepath.Ext(path))]
 	if grammar == nil {
@@ -159,10 +167,26 @@ func IndexFile(db *sql.DB, path string) {
 	chunks := scan(grammar, code)
 	fmt.Printf("Indexing %d chunks from %s...\n", len(chunks), path)
 
+	// One transaction per file: much faster than one per chunk, and a search never sees half a file
+	tx, err := db.Begin()
+	if err != nil {
+		fmt.Printf("Save error: %v\n", err)
+		return
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec("DELETE FROM chunks WHERE path = ?", path); err != nil {
+		fmt.Printf("Save error: %v\n", err)
+		return
+	}
 	for _, c := range chunks {
-		if err := SaveChunk(db, path, c); err != nil {
+		if err := SaveChunk(tx, path, c); err != nil {
 			fmt.Printf("Save error: %v\n", err)
+			return
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		fmt.Printf("Save error: %v\n", err)
 	}
 }
 

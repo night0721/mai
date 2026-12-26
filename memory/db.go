@@ -3,6 +3,7 @@ package memory
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -18,6 +19,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     content TEXT
 );
 
+CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path);
+
 -- trigram matches any part of a word, so "battery" finds getBattery
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
     content,
@@ -29,6 +32,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
 
 CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
   INSERT INTO fts_chunks(rowid, content, path) VALUES (new.id, new.content, new.path);
+END;
+
+CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+  INSERT INTO fts_chunks(fts_chunks, rowid, content, path) VALUES ('delete', old.id, old.content, old.path);
 END;
 
 CREATE TABLE IF NOT EXISTS conversations(
@@ -54,7 +61,8 @@ CREATE TABLE IF NOT EXISTS preferences(
 `
 
 func InitDB(dbPath string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite3", dbPath)
+	// WAL and a busy timeout let `mai serve` read while `mai watch` writes
+	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000&_journal_mode=WAL")
 	if err != nil {
 		return nil, err
 	}
@@ -65,10 +73,41 @@ func InitDB(dbPath string) (*sql.DB, error) {
 	return db, nil
 }
 
-func SaveChunk(db *sql.DB, path string, c Chunk) error {
-	_, err := db.Exec("INSERT INTO chunks (path, kind, start_line, end_line, content) VALUES (?, ?, ?, ?, ?)",
+func SaveChunk(tx *sql.Tx, path string, c Chunk) error {
+	_, err := tx.Exec("INSERT INTO chunks (path, kind, start_line, end_line, content) VALUES (?, ?, ?, ?, ?)",
 		path, c.Kind, c.StartLine, c.EndLine, c.Content)
 	return err
+}
+
+// Forgets every chunk of the file at path
+func RemoveFile(db *sql.DB, path string) error {
+	_, err := db.Exec("DELETE FROM chunks WHERE path = ?", path)
+	return err
+}
+
+// Forgets the files under root that are indexed but not in seen
+func RemoveMissing(db *sql.DB, root string, seen map[string]bool) error {
+	prefix := strings.TrimSuffix(root, "/") + "/"
+	rows, err := db.Query("SELECT DISTINCT path FROM chunks WHERE substr(path, 1, length(?)) = ?", prefix, prefix)
+	if err != nil {
+		return err
+	}
+	var gone []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err == nil && !seen[p] {
+			gone = append(gone, p)
+		}
+	}
+	rows.Close()
+
+	for _, p := range gone {
+		fmt.Printf("  -> Removing %s\n", p)
+		if err := RemoveFile(db, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func CheckSync(db *sql.DB) error {
