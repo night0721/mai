@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     path TEXT,
     kind TEXT,
+    name TEXT,
     start_line INTEGER,
     end_line INTEGER,
     content TEXT
@@ -23,20 +24,24 @@ CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path);
 
 -- trigram matches any part of a word, so "battery" finds getBattery
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
+    name,
+    path,
     content,
-    path UNINDEXED,
     content='chunks',
     content_rowid='id',
     tokenize='trigram'
 );
 
 CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
-  INSERT INTO fts_chunks(rowid, content, path) VALUES (new.id, new.content, new.path);
+  INSERT INTO fts_chunks(rowid, name, path, content) VALUES (new.id, new.name, new.path, new.content);
 END;
 
 CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
-  INSERT INTO fts_chunks(fts_chunks, rowid, content, path) VALUES ('delete', old.id, old.content, old.path);
+  INSERT INTO fts_chunks(fts_chunks, rowid, name, path, content) VALUES ('delete', old.id, old.name, old.path, old.content);
 END;
+
+-- A match in a name counts 10 times one in the code, and one in the path 3 times
+INSERT INTO fts_chunks(fts_chunks, rank) VALUES ('rank', 'bm25(10.0, 3.0, 1.0)');
 
 CREATE TABLE IF NOT EXISTS conversations(
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -74,8 +79,8 @@ func InitDB(dbPath string) (*sql.DB, error) {
 }
 
 func SaveChunk(tx *sql.Tx, path string, c Chunk) error {
-	_, err := tx.Exec("INSERT INTO chunks (path, kind, start_line, end_line, content) VALUES (?, ?, ?, ?, ?)",
-		path, c.Kind, c.StartLine, c.EndLine, c.Content)
+	_, err := tx.Exec("INSERT INTO chunks (path, kind, name, start_line, end_line, content) VALUES (?, ?, ?, ?, ?, ?)",
+		path, c.Kind, c.Name, c.StartLine, c.EndLine, c.Content)
 	return err
 }
 

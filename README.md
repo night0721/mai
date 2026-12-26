@@ -6,9 +6,10 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 # Features
 - One local index for all of your projects, stored in `~/.local/share/mai/mai.db`
 - Follows `.gitignore`, so dependencies like a virtualenv and build output stay out. Files over 5000 lines are skipped too, as they are nearly always vendored or generated, like `stb_image.h` or `glad.c`
-- Splits C, Go, Python, JavaScript, Java and Kotlin into functions, methods, classes and types with tree-sitter
-- Keyword search with SQLite FTS5, ranked by BM25. It matches inside names too, so `battery` finds `getBattery`
-- Ranks a file higher when the query names it, like `bbb.c`
+- Splits C, Go, Python, JavaScript, Java and Kotlin into functions, methods, classes and types with tree-sitter, with the comments above them. In C also macros and globals like `keys[]` in a `config.h`
+- Keyword search with SQLite FTS5 that matches inside names too, so `battery` finds `getBattery`, and other forms of a word, so `gitignored` finds `gitignore`
+- Code with the most words of the query comes first, where rare words and words in a function or type name count more, then the best by BM25
+- Naming a file puts its code first, like `bbb.c`, and naming a project helps, like `bbb battery`
 - Limit a search to one project or directory
 - Re-indexes files as you save them in watch mode, and forgets deleted ones. `mai index` does the same for what changed since
 - Nothing to run besides mai, and nothing leaves your machine except the results the agent asks for
@@ -55,7 +56,7 @@ $ go build -tags sqlite_fts5
 
 # Not supported
 - Other languages, like TypeScript, Rust, Lua and shell, are skipped. C++ is read with the C grammar
-- Search by meaning: a query only finds code that contains its words. Words shorter than 3 characters are ignored
+- Search by meaning: a query only finds code that contains its words, so `random` doesn't find `frand`. Words shorter than 3 characters are ignored
 
 # Contributions
 Contributions are welcomed, feel free to open a pull request.

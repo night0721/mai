@@ -21,6 +21,7 @@ import (
 
 type Chunk struct {
 	Kind      string
+	Name      string
 	StartLine int
 	EndLine   int
 	Content   string
@@ -61,10 +62,25 @@ func isFuncVar(n *sitter.Node) bool {
 	return false
 }
 
+// A C global with a `{ ... }` initializer, like a listener struct or the keys[] of a config.h
+func isCInit(n *sitter.Node) bool {
+	if n.Kind() != "declaration" || n.Parent() == nil || n.Parent().Kind() != "translation_unit" {
+		return false
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		v := n.NamedChild(i).ChildByFieldName("value")
+		if v != nil && v.Kind() == "initializer_list" {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	grammarC = &Grammar{ts_c.Language,
-		set("function_definition"),
-		set("struct_specifier", "union_specifier", "enum_specifier", "type_definition"), nil}
+		set("function_definition", "preproc_function_def"),
+		set("struct_specifier", "union_specifier", "enum_specifier", "type_definition"),
+		isCInit}
 	grammarGo = &Grammar{ts_go.Language,
 		set("function_declaration", "method_declaration"),
 		set("type_declaration"), nil}
@@ -283,13 +299,65 @@ func isChunk(g *Grammar, n *sitter.Node) bool {
 	return true
 }
 
+/*
+Finds the name of what n defines.
+It is in a name field (Go, Python, JS, Java), at the end of a chain of declarators (C),
+or in the first child that has one (Go type_spec, JS variable_declarator).
+*/
+func symbolName(n *sitter.Node, code []byte) string {
+	for depth := 0; n != nil && depth < 8; depth++ {
+		if strings.HasSuffix(n.Kind(), "identifier") {
+			return string(code[n.StartByte():n.EndByte()])
+		}
+		if c := n.ChildByFieldName("name"); c != nil {
+			n = c
+			continue
+		}
+		if c := n.ChildByFieldName("declarator"); c != nil {
+			n = c
+			continue
+		}
+		var next *sitter.Node
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			c := n.NamedChild(i)
+			if strings.HasSuffix(c.Kind(), "identifier") || c.ChildByFieldName("name") != nil || c.ChildByFieldName("declarator") != nil {
+				next = c
+				break
+			}
+		}
+		n = next
+	}
+	return ""
+}
+
+/*
+Finds where the chunk of n starts: at the decorators or export around it,
+and at the comments right above it, so their words can be searched too.
+*/
+func chunkStart(n *sitter.Node) *sitter.Node {
+	start := n
+	for p := n.Parent(); p != nil && (p.Kind() == "decorated_definition" || p.Kind() == "export_statement"); p = p.Parent() {
+		start = p
+	}
+	for prev := start.PrevSibling(); prev != nil && strings.Contains(prev.Kind(), "comment"); prev = prev.PrevSibling() {
+		// A blank line between them means the comment is about something else
+		if start.StartPosition().Row-prev.EndPosition().Row > 1 {
+			break
+		}
+		start = prev
+	}
+	return start
+}
+
 func collect(g *Grammar, n *sitter.Node, code []byte, out *[]Chunk) {
 	if isChunk(g, n) {
+		start := chunkStart(n)
 		*out = append(*out, Chunk{
 			Kind:      n.Kind(),
-			StartLine: int(n.StartPosition().Row) + 1,
+			Name:      symbolName(n, code),
+			StartLine: int(start.StartPosition().Row) + 1,
 			EndLine:   int(n.EndPosition().Row) + 1,
-			Content:   string(code[n.StartByte():n.EndByte()]),
+			Content:   string(code[start.StartByte():n.EndByte()]),
 		})
 		return
 	}

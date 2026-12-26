@@ -29,7 +29,7 @@ func formatResults(results []memory.SearchResult) string {
 	var b strings.Builder
 	for _, r := range results {
 		lines := strings.Split(r.Content, "\n")
-		fmt.Fprintf(&b, "--- %s:%d-%d %s ---\n", r.Path, r.StartLine, r.EndLine, r.Kind)
+		fmt.Fprintf(&b, "--- %s:%d-%d %s %s ---\n", r.Path, r.StartLine, r.EndLine, r.Kind, r.Name)
 		if len(lines) > maxLines {
 			b.WriteString(strings.Join(lines[:maxLines], "\n"))
 			fmt.Fprintf(&b, "\n… %d more lines\n\n", len(lines)-maxLines)
@@ -74,9 +74,10 @@ func Serve(db *sql.DB) error {
 		Name: "search",
 		Description: "Search the user's own code across all of their indexed projects, not only the current one. " +
 			"Use it to find how they already solved something in another repo, where they wrote a function before, " +
-			"or to compare their implementations. Returns whole functions and types as path:start-end lines. " +
+			"or to compare their implementations. Returns whole functions and types, with the comments above them, as path:start-end lines. " +
 			"It is a keyword search that also matches inside identifiers (\"battery\" finds getBattery and bat_read_battery), " +
-			"so search for words the code would contain, not a question. Words shorter than 3 characters are ignored.",
+			"so search for words the code would contain, not a question. Words shorter than 3 characters are ignored. " +
+			"Matches in function and type names rank highest, then in the path, so a project or file name narrows it down.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args SearchArgs) (*mcp.CallToolResult, any, error) {
 		out, err := search(db, args)
 		if err != nil {
