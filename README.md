@@ -12,19 +12,19 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 - Code with the most words of the query comes first, where rare words and words in a function or type name count more, then the best by BM25
 - Naming a file puts its code first, like `bbb.c`, and naming a project helps, like `bbb battery`
 - Limit a search to one project or directory
-- Re-indexes files as you save them in watch mode, and forgets deleted ones. `mai index` does the same for what changed since
+- Before each search, indexes again what changed under the folders you indexed, and forgets deleted files, so results and line numbers are never out of date. It only reads files whose time or size changed, so it adds about a tenth of a second
 - Nothing to run besides mai, and nothing leaves your machine except the results the agent asks for
 
 # Usage
 ```sh
 mai index <path>   # Index a project, or a folder of projects
-mai watch <path>   # Re-index files under <path> when they change
+mai watch <path>   # Re-index files under <path> as soon as they change
 mai search <query> # Search from the terminal
 mai status         # Check that the indexes are in sync
 mai serve          # Run the MCP server on stdin and stdout
 ```
 
-Index your projects once, then add mai to your agent:
+Index your projects once, then add mai to your agent. New projects in a folder you indexed are found by themselves:
 ```sh
 mai index ~/.nky/git
 claude mcp add --scope user mai -- mai serve # Claude Code

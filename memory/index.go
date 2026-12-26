@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -189,6 +190,9 @@ var IgnoredDirs = map[string]bool{
 	"venv":         true,
 }
 
+// Where indexing says what it does
+var Out io.Writer = os.Stdout
+
 /*
 Files longer than this are left out: they are nearly always vendored libraries like stb_image.h
 or generated code like glad.c, and their hundreds of functions would crowd out yours.
@@ -235,8 +239,15 @@ func Ignored(path string) bool {
 	return false
 }
 
+// Reports whether the file at path changed since it was indexed, or never was
+func changed(db *sql.DB, path string, info os.FileInfo) bool {
+	var mtime, size int64
+	err := db.QueryRow("SELECT mtime, size FROM files WHERE path = ?", path).Scan(&mtime, &size)
+	return err != nil || mtime != info.ModTime().UnixNano() || size != info.Size()
+}
+
 /*
-Indexes every file under root again, and forgets the ones that are gone.
+Indexes the files under root that changed since they were indexed, and forgets the ones that are gone.
 In a git repo only the files git would track are indexed, so dependencies and build output are left out.
 */
 func IndexRecursive(db *sql.DB, root string) {
@@ -246,12 +257,15 @@ func IndexRecursive(db *sql.DB, root string) {
 			return
 		}
 		// git still lists a tracked file you deleted until the deletion is committed
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
 			return
 		}
 		seen[path] = true
-		fmt.Printf("  -> Processing %s\n", path)
-		IndexFile(db, path)
+		if changed(db, path, info) {
+			fmt.Fprintf(Out, "  -> Processing %s\n", path)
+			IndexFile(db, path)
+		}
 	}
 
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -279,11 +293,11 @@ func IndexRecursive(db *sql.DB, root string) {
 	})
 
 	if err != nil {
-		fmt.Printf("Walk error: %v\n", err)
+		fmt.Fprintf(Out, "Walk error: %v\n", err)
 		return
 	}
 	if err := RemoveMissing(db, root, seen); err != nil {
-		fmt.Printf("Remove error: %v\n", err)
+		fmt.Fprintf(Out, "Remove error: %v\n", err)
 	}
 }
 
@@ -294,42 +308,98 @@ func IndexFile(db *sql.DB, path string) {
 		return
 	}
 
+	// Before reading, so a change made while it is read is seen next time
+	info, err := os.Stat(path)
+	if err != nil {
+		fmt.Fprintf(Out, "Error reading %s: %v\n", path, err)
+		return
+	}
 	code, err := os.ReadFile(path)
 	if err != nil {
-		fmt.Printf("Error reading %s: %v\n", path, err)
+		fmt.Fprintf(Out, "Error reading %s: %v\n", path, err)
 		return
 	}
 
 	var chunks []Chunk
 	if lines := bytes.Count(code, []byte("\n")); lines > maxLines {
 		// Still go on, to forget the chunks it had when it was shorter
-		fmt.Printf("Skipping %s: %d lines is likely vendored or generated\n", path, lines)
+		fmt.Fprintf(Out, "Skipping %s: %d lines is likely vendored or generated\n", path, lines)
 	} else {
 		chunks = scan(grammar, code)
-		fmt.Printf("Indexing %d chunks from %s...\n", len(chunks), path)
+		fmt.Fprintf(Out, "Indexing %d chunks from %s...\n", len(chunks), path)
 	}
 
 	// One transaction per file: much faster than one per chunk, and a search never sees half a file
 	tx, err := db.Begin()
 	if err != nil {
-		fmt.Printf("Save error: %v\n", err)
+		fmt.Fprintf(Out, "Save error: %v\n", err)
 		return
 	}
 	defer tx.Rollback()
 
 	if _, err := tx.Exec("DELETE FROM chunks WHERE path = ?", path); err != nil {
-		fmt.Printf("Save error: %v\n", err)
+		fmt.Fprintf(Out, "Save error: %v\n", err)
 		return
 	}
 	for _, c := range chunks {
 		if err := SaveChunk(tx, path, c); err != nil {
-			fmt.Printf("Save error: %v\n", err)
+			fmt.Fprintf(Out, "Save error: %v\n", err)
 			return
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		fmt.Printf("Save error: %v\n", err)
+	if _, err := tx.Exec("INSERT OR REPLACE INTO files (path, mtime, size) VALUES (?, ?, ?)",
+		path, info.ModTime().UnixNano(), info.Size()); err != nil {
+		fmt.Fprintf(Out, "Save error: %v\n", err)
+		return
 	}
+	if err := tx.Commit(); err != nil {
+		fmt.Fprintf(Out, "Save error: %v\n", err)
+	}
+}
+
+/*
+Remembers root, so a search indexes again what changed under it.
+A root inside another one is left out, and roots inside this one are replaced by it.
+*/
+func AddRoot(db *sql.DB, root string) error {
+	prefix := strings.TrimSuffix(root, "/") + "/"
+	var outer int
+	if err := db.QueryRow("SELECT count(*) FROM roots WHERE path = ? OR substr(?, 1, length(path) + 1) = path || '/'",
+		root, root).Scan(&outer); err != nil || outer > 0 {
+		return err
+	}
+	if _, err := db.Exec("DELETE FROM roots WHERE substr(path, 1, length(?)) = ?", prefix, prefix); err != nil {
+		return err
+	}
+	_, err := db.Exec("INSERT INTO roots (path) VALUES (?)", root)
+	return err
+}
+
+/*
+Indexes again what changed under every root since the last time, so a search never finds old code
+or line numbers that moved. Only files whose time or size changed are read, so this is quick.
+A root that is gone, like on a disk that isn't mounted, keeps its index.
+*/
+func Refresh(db *sql.DB) error {
+	rows, err := db.Query("SELECT path FROM roots")
+	if err != nil {
+		return err
+	}
+	var roots []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err == nil {
+			roots = append(roots, r)
+		}
+	}
+	rows.Close()
+
+	for _, r := range roots {
+		if info, err := os.Stat(r); err == nil && info.IsDir() {
+			IndexRecursive(db, r)
+		}
+	}
+	return nil
 }
 
 // Reports whether a func is anywhere under n
@@ -436,7 +506,7 @@ func scan(g *Grammar, code []byte) []Chunk {
 	defer parser.Close()
 
 	if err := parser.SetLanguage(sitter.NewLanguage(g.language())); err != nil {
-		fmt.Printf("Language error: %v\n", err)
+		fmt.Fprintf(Out, "Language error: %v\n", err)
 		return nil
 	}
 	tree := parser.Parse(code, nil)

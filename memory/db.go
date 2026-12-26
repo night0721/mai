@@ -40,6 +40,18 @@ CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
   INSERT INTO fts_chunks(fts_chunks, rowid, name, path, content) VALUES ('delete', old.id, old.name, old.path, old.content);
 END;
 
+-- Every file that was indexed, to tell which ones changed since
+CREATE TABLE IF NOT EXISTS files (
+    path TEXT PRIMARY KEY,
+    mtime INTEGER,
+    size INTEGER
+);
+
+-- The folders given to mai index, indexed again before each search
+CREATE TABLE IF NOT EXISTS roots (
+    path TEXT PRIMARY KEY
+);
+
 -- A match in a name counts 10 times one in the code, and one in the path 3 times
 INSERT INTO fts_chunks(fts_chunks, rank) VALUES ('rank', 'bm25(10.0, 3.0, 1.0)');
 
@@ -84,16 +96,26 @@ func SaveChunk(tx *sql.Tx, path string, c Chunk) error {
 	return err
 }
 
-// Forgets every chunk of the file at path
+// Forgets the file at path and every chunk of it
 func RemoveFile(db *sql.DB, path string) error {
-	_, err := db.Exec("DELETE FROM chunks WHERE path = ?", path)
-	return err
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM chunks WHERE path = ?", path); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM files WHERE path = ?", path); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Forgets the files under root that are indexed but not in seen
 func RemoveMissing(db *sql.DB, root string, seen map[string]bool) error {
 	prefix := strings.TrimSuffix(root, "/") + "/"
-	rows, err := db.Query("SELECT DISTINCT path FROM chunks WHERE substr(path, 1, length(?)) = ?", prefix, prefix)
+	rows, err := db.Query("SELECT path FROM files WHERE substr(path, 1, length(?)) = ?", prefix, prefix)
 	if err != nil {
 		return err
 	}
@@ -107,7 +129,7 @@ func RemoveMissing(db *sql.DB, root string, seen map[string]bool) error {
 	rows.Close()
 
 	for _, p := range gone {
-		fmt.Printf("  -> Removing %s\n", p)
+		fmt.Fprintf(Out, "  -> Removing %s\n", p)
 		if err := RemoveFile(db, p); err != nil {
 			return err
 		}

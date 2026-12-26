@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -87,10 +88,14 @@ func main() {
 		if info.IsDir() {
 			fmt.Printf("Indexing directory: %s\n", target)
 			memory.IndexRecursive(db, target)
+			if err := memory.AddRoot(db, target); err != nil {
+				fmt.Printf("Error: %v\n", err)
+			}
 		} else {
 			memory.IndexFile(db, target)
 		}
 	case "search":
+		memory.Out = io.Discard
 		out, err := search(db, SearchArgs{Query: target})
 		if err != nil {
 			fmt.Printf("Search error: %v\n", err)
@@ -102,6 +107,8 @@ func main() {
 	case "status":
 		memory.CheckSync(db)
 	case "serve":
+		// stdout is for the protocol
+		memory.Out = os.Stderr
 		if err := Serve(db); err != nil {
 			fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
 			os.Exit(1)

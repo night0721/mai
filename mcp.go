@@ -64,6 +64,9 @@ func search(db *sql.DB, args SearchArgs) (string, error) {
 		scope = strings.TrimSuffix(abs, "/") + "/"
 	}
 
+	if err := memory.Refresh(db); err != nil {
+		return "", err
+	}
 	results, err := memory.Search(db, args.Query, scope, limit)
 	if err != nil {
 		return "", err
