@@ -146,7 +146,7 @@ func Search(db *sql.DB, query, scope string, topK int) ([]SearchResult, error) {
 	}
 
 	rows, err := db.Query(`
-		SELECT c.content, c.path, c.kind, c.name, c.start_line, c.end_line, f.rank
+		SELECT c.content, c.path, c.kind, c.name, COALESCE(c.signature, ''), c.start_line, c.end_line, f.rank
 		FROM fts_chunks f
 		JOIN chunks c ON f.rowid = c.id
 		WHERE fts_chunks MATCH ? AND (? = '' OR substr(c.path, 1, length(?)) = ?)
@@ -160,7 +160,7 @@ func Search(db *sql.DB, query, scope string, topK int) ([]SearchResult, error) {
 	var results []SearchResult
 	for rows.Next() {
 		var res SearchResult
-		if err := rows.Scan(&res.Content, &res.Path, &res.Kind, &res.Name, &res.StartLine, &res.EndLine, &res.Rank); err != nil {
+		if err := rows.Scan(&res.Content, &res.Path, &res.Kind, &res.Name, &res.Signature, &res.StartLine, &res.EndLine, &res.Rank); err != nil {
 			return nil, err
 		}
 		res.Words = countWords(words, weights, &res)

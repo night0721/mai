@@ -101,15 +101,34 @@ type SearchArgs struct {
 	Query string `json:"query" jsonschema:"Words likely to be in the code, like names of functions, types, variables or files. Any of them can match, and more matches rank higher"`
 	Path  string `json:"path,omitempty" jsonschema:"Only search code under this directory, like the absolute path of one project. Leave it out to search every project"`
 	Limit int    `json:"limit,omitempty" jsonschema:"How many results to return, 10 by default"`
+	Full  bool   `json:"full,omitempty" jsonschema:"Give the code of every result, not only of the best 3"`
 }
 
-func formatResults(results []memory.SearchResult) string {
+// How many of the best results come with their code; the others are one line each
+const codeResults = 3
+
+/*
+Writes the best codeResults results with their code, or all of them when full,
+and the others as `path:start-end signature`, for the agent to read if it needs them.
+*/
+func formatResults(results []memory.SearchResult, full bool) string {
 	if len(results) == 0 {
 		return "No results. The code may not be indexed yet: run `mai index <path>` on it."
 	}
 
 	var b strings.Builder
-	for _, r := range results {
+	for i, r := range results {
+		if !full && i >= codeResults {
+			if i == codeResults {
+				b.WriteString("More results, read their lines if you need the code:\n")
+			}
+			if r.Kind == "top_level" {
+				fmt.Fprintf(&b, "%s:%d-%d top-level code: %s\n", r.Path, r.StartLine, r.EndLine, r.Signature)
+			} else {
+				fmt.Fprintf(&b, "%s:%d-%d %s\n", r.Path, r.StartLine, r.EndLine, r.Signature)
+			}
+			continue
+		}
 		lines := strings.Split(r.Content, "\n")
 		fmt.Fprintf(&b, "--- %s:%d-%d %s", r.Path, r.StartLine, r.EndLine, r.Kind)
 		if r.Name != "" {
@@ -153,7 +172,7 @@ func search(db *sql.DB, args SearchArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return formatResults(results), nil
+	return formatResults(results, args.Full), nil
 }
 
 /*
@@ -199,7 +218,8 @@ func Serve(db *sql.DB) error {
 		Name: "search",
 		Description: "Search the user's own code across all of their indexed projects, not only the current one. " +
 			"Use it to find how they already solved something in another repo, where they wrote a function before, " +
-			"or to compare their implementations. Returns whole functions and types, with the comments above them, as path:start-end lines. " +
+			"or to compare their implementations. Returns the best 3 functions and types whole, with the comments above them, " +
+			"and the others as path:start-end lines with their signature, to read if you need them. " +
 			"It is a keyword search that also matches inside identifiers (\"battery\" finds getBattery and bat_read_battery), " +
 			"so search for words the code would contain, not a question. Words shorter than 3 characters are ignored. " +
 			"Matches in function and type names rank highest, then in the path, so a project or file name narrows it down.",

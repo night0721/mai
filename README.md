@@ -41,9 +41,10 @@ The agent gets two tools:
 | `search` | `query` | Words the code would contain, like names of functions, types or files |
 | | `path` | Only search under this directory (optional) |
 | | `limit` | How many results, 10 by default (optional) |
+| | `full` | Give the code of every result, not only of the best 3 (optional) |
 | `outline` | `path` | A file, or a folder like a project |
 
-Each search result is a whole function or type with its file and lines, like `/home/night/.nky/git/bbb/bbb.c:120-158`. Long ones are cut at 80 lines.
+The best 3 search results are whole functions or types with their file and lines, like `/home/night/.nky/git/bbb/bbb.c:120-158`, cut at 80 lines. The others are one line with their signature, for the agent to read if it needs them, so a search is about 700 tokens.
 
 An outline has a line for each function, type and block of top-level code, like `236-248 void replace_home(char *str)`. A folder's outline leaves out the top-level code and stops at 400 lines. A file or folder that isn't indexed yet is indexed first, and the folder is kept up to date like the ones you indexed.
 
