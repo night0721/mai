@@ -35,7 +35,7 @@ func StartWatcher(db *sql.DB, projectRoot string) {
 				return
 			}
 			// Only re-index code files
-			if !memory.Supported(event.Name) {
+			if !memory.Supported(event.Name) || memory.Ignored(event.Name) {
 				break
 			}
 			// Many editors save by writing a new file and renaming it over the old one

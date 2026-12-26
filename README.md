@@ -5,6 +5,7 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 
 # Features
 - One local index for all of your projects, stored in `~/.local/share/mai/mai.db`
+- Follows `.gitignore`, so dependencies like a virtualenv and build output stay out. Files over 5000 lines are skipped too, as they are nearly always vendored or generated, like `stb_image.h` or `glad.c`
 - Splits C, Go, Python, JavaScript, Java and Kotlin into functions, methods, classes and types with tree-sitter
 - Keyword search with SQLite FTS5, ranked by BM25. It matches inside names too, so `battery` finds `getBattery`
 - Ranks a file higher when the query names it, like `bbb.c`
@@ -43,6 +44,7 @@ Each result is a whole function or type with its file and lines, like `/home/nig
 # Dependencies
 - go (to build)
 - gcc (for sqlite and tree-sitter)
+- git (to follow `.gitignore`)
 
 # Building
 You will need to run these with elevated privileges.

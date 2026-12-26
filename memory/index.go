@@ -1,9 +1,11 @@
 package memory
 
 import (
+	"bytes"
 	"database/sql"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"unsafe"
@@ -112,33 +114,92 @@ var IgnoredDirs = map[string]bool{
 	"venv":         true,
 }
 
+/*
+Files longer than this are left out: they are nearly always vendored libraries like stb_image.h
+or generated code like glad.c, and their hundreds of functions would crowd out yours.
+*/
+const maxLines = 5000
+
 // Reports whether mai knows how to split the file at path into chunks
 func Supported(path string) bool {
 	return CodeExtensions[strings.ToLower(filepath.Ext(path))] != nil
 }
 
-// Indexes every file under root again, and forgets the ones that are gone
+/*
+Lists the files git would track in the repo at or above dir, without the ones .gitignore leaves out.
+ok is false when dir is not in a git repo, or git is not installed.
+*/
+func gitFiles(dir string) (files []string, ok bool) {
+	out, err := exec.Command("git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+	if err != nil {
+		return nil, false
+	}
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			files = append(files, filepath.Join(dir, f))
+		}
+	}
+	return files, true
+}
+
+// Reports whether .gitignore, or IgnoredDirs outside of git, leaves out the file at path
+func Ignored(path string) bool {
+	err := exec.Command("git", "-C", filepath.Dir(path), "check-ignore", "-q", "--", path).Run()
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 {
+		return false
+	}
+	if err == nil {
+		return true
+	}
+	// Not in a git repo
+	for _, part := range strings.Split(path, string(filepath.Separator)) {
+		if IgnoredDirs[part] {
+			return true
+		}
+	}
+	return false
+}
+
+/*
+Indexes every file under root again, and forgets the ones that are gone.
+In a git repo only the files git would track are indexed, so dependencies and build output are left out.
+*/
 func IndexRecursive(db *sql.DB, root string) {
 	seen := make(map[string]bool)
+	index := func(path string) {
+		if !Supported(path) || seen[path] {
+			return
+		}
+		// git still lists a tracked file you deleted until the deletion is committed
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			return
+		}
+		seen[path] = true
+		fmt.Printf("  -> Processing %s\n", path)
+		IndexFile(db, path)
+	}
+
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 
-		if d.IsDir() {
-			if IgnoredDirs[d.Name()] {
+		if !d.IsDir() {
+			index(path)
+			return nil
+		}
+		if IgnoredDirs[d.Name()] {
+			return filepath.SkipDir
+		}
+		// The root may be inside a repo, other folders only count when they are the top of one
+		if _, err := os.Stat(filepath.Join(path, ".git")); err == nil || path == root {
+			if files, ok := gitFiles(path); ok {
+				for _, f := range files {
+					index(f)
+				}
 				return filepath.SkipDir
 			}
-			return nil
 		}
-
-		if !Supported(path) {
-			return nil
-		}
-
-		seen[path] = true
-		fmt.Printf("  -> Processing %s\n", path)
-		IndexFile(db, path)
 		return nil
 	})
 
@@ -164,8 +225,14 @@ func IndexFile(db *sql.DB, path string) {
 		return
 	}
 
-	chunks := scan(grammar, code)
-	fmt.Printf("Indexing %d chunks from %s...\n", len(chunks), path)
+	var chunks []Chunk
+	if lines := bytes.Count(code, []byte("\n")); lines > maxLines {
+		// Still go on, to forget the chunks it had when it was shorter
+		fmt.Printf("Skipping %s: %d lines is likely vendored or generated\n", path, lines)
+	} else {
+		chunks = scan(grammar, code)
+		fmt.Printf("Indexing %d chunks from %s...\n", len(chunks), path)
+	}
 
 	// One transaction per file: much faster than one per chunk, and a search never sees half a file
 	tx, err := db.Begin()
