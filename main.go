@@ -16,6 +16,7 @@ func usage() {
        mai watch <path>
        mai search <query>
        mai outline <path>
+       mai dupes [path]
        mai status
        mai projects
        mai serve`)
@@ -54,6 +55,10 @@ func main() {
 			usage()
 		}
 		target = os.Args[2]
+	case "dupes":
+		if len(os.Args) > 2 {
+			target = os.Args[2]
+		}
 	case "status", "serve", "projects":
 	default:
 		usage()
@@ -109,6 +114,14 @@ func main() {
 		out, err := outline(db, OutlineArgs{Path: target})
 		if err != nil {
 			fmt.Printf("Outline error: %v\n", err)
+			return
+		}
+		fmt.Print(out)
+	case "dupes":
+		memory.Out = io.Discard
+		out, err := dupes(db, DupesArgs{Path: target, Limit: 50})
+		if err != nil {
+			fmt.Printf("Dupes error: %v\n", err)
 			return
 		}
 		fmt.Print(out)

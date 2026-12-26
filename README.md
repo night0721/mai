@@ -13,6 +13,7 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 - Naming a file puts its code first, like `bbb.c`, and naming a project helps, like `bbb battery`
 - Limit a search to one project or directory
 - Outlines a file or project: every function and type with its lines, about a tenth of the size of the code
+- Finds code you copied between projects, also when it was renamed or edited since, and tells which copy changed last, so you see which copies drifted apart, like a fix that only one of them has. All of your projects take about a second
 - Tells the agent which projects you have when it starts, with their languages and the first line of their README, so it knows what to look for. That is about 25 tokens a project in every session
 - Before each search, indexes again what changed under the folders you indexed, and forgets deleted files, so results and line numbers are never out of date. It only reads files whose time or size changed, so it adds about a tenth of a second
 - Nothing to run besides mai, and nothing leaves your machine except the results the agent asks for
@@ -23,6 +24,7 @@ mai index <path>   # Index a project, or a folder of projects
 mai watch <path>   # Re-index files under <path> as soon as they change
 mai search <query> # Search from the terminal
 mai outline <path> # Outline a file or folder from the terminal
+mai dupes [path]   # List code that is in more than one project, or that has a copy under <path>
 mai status         # Check that the indexes are in sync
 mai projects       # Show what mai tells the agent about your projects
 mai serve          # Run the MCP server on stdin and stdout
@@ -35,7 +37,7 @@ claude mcp add --scope user mai -- mai serve # Claude Code
 codex mcp add mai -- mai serve               # Codex
 ```
 
-The agent gets two tools:
+The agent gets three tools:
 | Tool | Argument | Meaning |
 |---|---|---|
 | `search` | `query` | Words the code would contain, like names of functions, types or files |
@@ -43,10 +45,22 @@ The agent gets two tools:
 | | `limit` | How many results, 10 by default (optional) |
 | | `full` | Give the code of every result, not only of the best 3 (optional) |
 | `outline` | `path` | A file, or a folder like a project |
+| `dupes` | `path` | Only code with a copy under this folder (optional) |
+| | `min` | How alike in percent, 60 by default and 15 less for the same name. 100 for exact copies (optional) |
+| | `same_project` | Also copies inside one project (optional) |
+| | `limit` | How many groups, 20 by default (optional) |
 
 The best 3 search results are whole functions or types with their file and lines, like `/home/night/.nky/git/bbb/bbb.c:120-158`, cut at 80 lines. The others are one line with their signature, for the agent to read if it needs them, so a search is about 700 tokens.
 
 An outline has a line for each function, type and block of top-level code, like `236-248 void replace_home(char *str)`. A folder's outline leaves out the top-level code and stops at 400 lines. A file or folder that isn't indexed yet is indexed first, and the folder is kept up to date like the ones you indexed.
+
+Dupes compares every function and type with every other by the pairs of tokens they share, without comments, so a renamed or edited copy still counts. Two with the same name need less, as a copy usually keeps its name. Each group has its copies newest first by when `git blame` says their lines changed:
+```
+8. replace_home: 3 copies, 51-56% alike, 24 lines would go
+   ~/.nky/git/zsm/src/lib/util.c:49-64 char *replace_home(char *str) (2025-05-29)
+   ~/.nky/git/ccc/ccc.c:236-248 void replace_home(char *str) (2024-11-21)
+   ~/.nky/git/vip/vip.c:729-739 void replace_home(char *path) (2024-11-12)
+```
 
 # Configuration
 - `MAI_DB` sets where the index is kept, `$XDG_DATA_HOME/mai/mai.db` by default (`~/.local/share/mai/mai.db`).

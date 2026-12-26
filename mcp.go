@@ -97,6 +97,94 @@ func outline(db *sql.DB, args OutlineArgs) (string, error) {
 	return path + "\n" + b.String(), nil
 }
 
+// Writes path from ~ when it is in the home folder, which is shorter
+func tilde(path string) string {
+	home, _ := os.UserHomeDir()
+	if rel, ok := strings.CutPrefix(path, home+"/"); ok && home != "" {
+		return "~/" + rel
+	}
+	return path
+}
+
+type DupesArgs struct {
+	Path        string `json:"path,omitempty" jsonschema:"Only code that has a copy under this folder, like one project. Leave it out for every project"`
+	Min         int    `json:"min,omitempty" jsonschema:"How alike in percent two pieces of code have to be, 60 by default, 15 less when they have the same name. 100 finds exact copies only"`
+	SameProject bool   `json:"same_project,omitempty" jsonschema:"Also find copies inside one project, not only across projects"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"How many groups to return, biggest first, 20 by default"`
+}
+
+// Lists the code that is in more than one place, biggest first, with its copies newest first
+func dupes(db *sql.DB, args DupesArgs) (string, error) {
+	minSim := 0.6
+	if args.Min > 0 {
+		minSim = float64(min(args.Min, 100)) / 100
+	}
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	scope := ""
+	if args.Path != "" {
+		abs, err := filepath.Abs(args.Path)
+		if err != nil {
+			return "", err
+		}
+		scope = strings.TrimSuffix(abs, "/") + "/"
+	}
+
+	if err := memory.Refresh(db); err != nil {
+		return "", err
+	}
+	groups, err := memory.Dupes(db, scope, minSim, args.SameProject)
+	if err != nil {
+		return "", err
+	}
+	if len(groups) == 0 {
+		return fmt.Sprintf("No code is in more than one place and at least %.0f%% alike.", minSim*100), nil
+	}
+
+	var b strings.Builder
+	where := "in different projects"
+	if args.SameProject {
+		where = "in more than one place"
+	}
+	alikeness := "exact copies"
+	if minSim < 1 {
+		alikeness = fmt.Sprintf("at least %.0f%% alike, or %.0f%% with the same name", minSim*100, (minSim-0.15)*100)
+	}
+	fmt.Fprintf(&b, "%d groups of code %s, %s, biggest first. "+
+		"Copies are newest first, by when git last changed their lines.\n", len(groups), where, alikeness)
+	for i, g := range groups {
+		if i == limit {
+			fmt.Fprintf(&b, "\n… and %d smaller groups. Ask for a higher limit or one project's path for them\n", len(groups)-limit)
+			break
+		}
+		g.FindChanged()
+		var names []string
+		seen := make(map[string]bool)
+		for _, c := range g.Copies {
+			if c.Name != "" && !seen[c.Name] && len(names) < 3 {
+				seen[c.Name] = true
+				names = append(names, c.Name)
+			}
+		}
+		alike := fmt.Sprintf("%.0f%%", g.Max*100)
+		if g.Min < g.Max-0.005 {
+			alike = fmt.Sprintf("%.0f-%.0f%%", g.Min*100, g.Max*100)
+		}
+		lines := fmt.Sprintf("%d lines", g.Lines)
+		if g.Lines == 1 {
+			lines = "1 line"
+		}
+		fmt.Fprintf(&b, "\n%d. %s: %d copies, %s alike, %s would go\n",
+			i+1, strings.Join(names, " / "), len(g.Copies), alike, lines)
+		for _, c := range g.Copies {
+			fmt.Fprintf(&b, "   %s:%d-%d %s (%s)\n", tilde(c.Path), c.StartLine, c.EndLine, c.Signature, c.Changed.Format("2006-01-02"))
+		}
+	}
+	return b.String(), nil
+}
+
 type SearchArgs struct {
 	Query string `json:"query" jsonschema:"Words likely to be in the code, like names of functions, types, variables or files. Any of them can match, and more matches rank higher"`
 	Path  string `json:"path,omitempty" jsonschema:"Only search code under this directory, like the absolute path of one project. Leave it out to search every project"`
@@ -183,6 +271,7 @@ func instructions(db *sql.DB) string {
 	var b strings.Builder
 	b.WriteString("mai searches and outlines the user's own code in all of their projects below, not only the one you are in. " +
 		"Use search when they mention another project or something they wrote before, or to see how they already did something. " +
+		"Use dupes to find code they copied between projects. " +
 		"Use outline to see the functions of a file or project with their lines, instead of reading it whole.\n")
 
 	projects, err := memory.Projects(db)
@@ -190,14 +279,9 @@ func instructions(db *sql.DB) string {
 		b.WriteString("\nNo projects are indexed yet: the user can index them with `mai index <path>`.\n")
 		return b.String()
 	}
-	home, _ := os.UserHomeDir()
 	b.WriteString("\nTheir projects:\n")
 	for _, p := range projects {
-		path := p.Path
-		if rel, ok := strings.CutPrefix(path, home+"/"); ok && home != "" {
-			path = "~/" + rel
-		}
-		fmt.Fprintf(&b, "- %s", path)
+		fmt.Fprintf(&b, "- %s", tilde(p.Path))
 		if len(p.Languages) > 0 {
 			fmt.Fprintf(&b, " (%s)", strings.Join(p.Languages, ", "))
 		}
@@ -239,6 +323,21 @@ func Serve(db *sql.DB) error {
 			"for C, Go, Python, JavaScript, TypeScript, Java, Kotlin, Rust, Lua and shell.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args OutlineArgs) (*mcp.CallToolResult, any, error) {
 		out, err := outline(db, args)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: out}}}, nil, nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "dupes",
+		Description: "Find the functions and types the user has in more than one project, the same or nearly, " +
+			"like a helper copied from one program to the next. Compares all of their indexed code, also when names differ. " +
+			"Each group has its copies with their lines, newest first by when git last changed them, " +
+			"so you can see which copies drifted apart and which one is the latest. " +
+			"Use it to find code worth sharing, a fix that one copy has and the others don't, or before writing a helper they may already have.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, args DupesArgs) (*mcp.CallToolResult, any, error) {
+		out, err := dupes(db, args)
 		if err != nil {
 			return nil, nil, err
 		}
