@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"mai/memory"
 
@@ -33,9 +32,8 @@ func StartWatcher(db *sql.DB, projectRoot string) {
 				return
 			}
 			if event.Has(fsnotify.Write) {
-				ext := filepath.Ext(event.Name)
 				// Only re-index code files
-				if memory.CodeExtensions[strings.ToLower(ext)] {
+				if memory.Supported(event.Name) {
 					log.Printf("File modified: %s. Re-indexing...", event.Name)
 					memory.IndexFile(db, event.Name)
 				}

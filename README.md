@@ -5,7 +5,7 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 
 # Features
 - One local index for all of your projects, stored in `~/.local/share/mai/mai.db`
-- Splits C and Go code into functions, methods, structs and types with tree-sitter
+- Splits C, Go, Python, JavaScript, Java and Kotlin into functions, methods, classes and types with tree-sitter
 - Keyword search with SQLite FTS5, ranked by BM25. It matches inside names too, so `battery` finds `getBattery`
 - Ranks a file higher when the query names it, like `bbb.c`
 - Limit a search to one project or directory
@@ -52,7 +52,7 @@ $ go build -tags sqlite_fts5
 ```
 
 # Not supported
-- Languages other than C and Go: their files are read with the C grammar, so most give no results
+- Other languages, like TypeScript, Rust, Lua and shell, are skipped. C++ is read with the C grammar
 - Line numbers in results
 - Search by meaning: a query only finds code that contains its words. Words shorter than 3 characters are ignored
 

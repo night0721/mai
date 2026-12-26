@@ -6,15 +6,93 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unsafe"
 
+	ts_kotlin "github.com/tree-sitter-grammars/tree-sitter-kotlin/bindings/go"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 	ts_c "github.com/tree-sitter/tree-sitter-c/bindings/go"
 	ts_go "github.com/tree-sitter/tree-sitter-go/bindings/go"
+	ts_java "github.com/tree-sitter/tree-sitter-java/bindings/go"
+	ts_js "github.com/tree-sitter/tree-sitter-javascript/bindings/go"
+	ts_python "github.com/tree-sitter/tree-sitter-python/bindings/go"
 )
 
 type Chunk struct {
 	Kind    string
 	Content string
+}
+
+/*
+How a language is split into chunks.
+funcs are always a chunk of their own, also inside a class, and nothing in them is split further.
+types are a chunk only when no funcs are in them, else their funcs are, so code is never stored twice.
+extra picks out other nodes that are funcs, like a JavaScript `const f = () => {}`.
+*/
+type Grammar struct {
+	language func() unsafe.Pointer
+	funcs    map[string]bool
+	types    map[string]bool
+	extra    func(n *sitter.Node) bool
+}
+
+func set(kinds ...string) map[string]bool {
+	m := make(map[string]bool)
+	for _, k := range kinds {
+		m[k] = true
+	}
+	return m
+}
+
+// A JavaScript `const f = () => {}` or `var f = function () {}`
+func isFuncVar(n *sitter.Node) bool {
+	if n.Kind() != "lexical_declaration" && n.Kind() != "variable_declaration" {
+		return false
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		v := n.NamedChild(i).ChildByFieldName("value")
+		if v != nil && (v.Kind() == "arrow_function" || v.Kind() == "function_expression") {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	grammarC = &Grammar{ts_c.Language,
+		set("function_definition"),
+		set("struct_specifier", "union_specifier", "enum_specifier", "type_definition"), nil}
+	grammarGo = &Grammar{ts_go.Language,
+		set("function_declaration", "method_declaration"),
+		set("type_declaration"), nil}
+	grammarPython = &Grammar{ts_python.Language,
+		set("function_definition"),
+		set("class_definition"), nil}
+	grammarJS = &Grammar{ts_js.Language,
+		set("function_declaration", "generator_function_declaration", "method_definition"),
+		set("class_declaration"),
+		isFuncVar}
+	grammarJava = &Grammar{ts_java.Language,
+		set("method_declaration", "constructor_declaration"),
+		set("class_declaration", "interface_declaration", "enum_declaration", "record_declaration"), nil}
+	grammarKotlin = &Grammar{ts_kotlin.Language,
+		set("function_declaration", "secondary_constructor"),
+		set("class_declaration", "object_declaration"), nil}
+)
+
+var CodeExtensions = map[string]*Grammar{
+	".c":    grammarC,
+	".h":    grammarC,
+	".cpp":  grammarC,
+	".hpp":  grammarC,
+	".go":   grammarGo,
+	".py":   grammarPython,
+	".js":   grammarJS,
+	".jsx":  grammarJS,
+	".mjs":  grammarJS,
+	".cjs":  grammarJS,
+	".java": grammarJava,
+	".kt":   grammarKotlin,
+	".kts":  grammarKotlin,
 }
 
 var IgnoredDirs = map[string]bool{
@@ -25,33 +103,16 @@ var IgnoredDirs = map[string]bool{
 	"bin":          true,
 	"obj":          true,
 	"vendor":       true,
+	"target":       true,
+	".gradle":      true,
+	"__pycache__":  true,
+	".venv":        true,
+	"venv":         true,
 }
 
-var CodeExtensions = map[string]bool{
-	".c":    true,
-	".cpp":  true,
-	".h":    true,
-	".hpp":  true,
-	".go":   true,
-	".py":   true,
-	".java": true,
-	".kt":   true,
-	".kts":  true,
-	".js":   true,
-	".ts":   true,
-	".tsx":  true,
-	".jsx":  true,
-	".rs":   true,
-	".cs":   true,
-	".css":  true,
-	".scss": true,
-	".html": true,
-	".lua":  true,
-	".sh":   true,
-	".md":   true,
-	".json": true,
-	".yaml": true,
-	".yml":  true,
+// Reports whether mai knows how to split the file at path into chunks
+func Supported(path string) bool {
+	return CodeExtensions[strings.ToLower(filepath.Ext(path))] != nil
 }
 
 func IndexRecursive(db *sql.DB, root string) {
@@ -67,8 +128,7 @@ func IndexRecursive(db *sql.DB, root string) {
 			return nil
 		}
 
-		ext := strings.ToLower(filepath.Ext(path))
-		if !CodeExtensions[ext] {
+		if !Supported(path) {
 			return nil
 		}
 
@@ -83,19 +143,20 @@ func IndexRecursive(db *sql.DB, root string) {
 }
 
 func IndexFile(db *sql.DB, path string) {
+	grammar := CodeExtensions[strings.ToLower(filepath.Ext(path))]
+	if grammar == nil {
+		return
+	}
+
 	code, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Printf("Error reading %s: %v\n", path, err)
 		return
 	}
 
-	ext := "c"
-	if strings.HasSuffix(path, ".go") {
-		ext = "go"
-	}
-
-	chunks := scan(ext, code)
+	chunks := scan(grammar, code)
 	fmt.Printf("Indexing %d chunks from %s...\n", len(chunks), path)
+
 	for _, c := range chunks {
 		if err := SaveChunk(db, path, c.Kind, c.Content); err != nil {
 			fmt.Printf("Save error: %v\n", err)
@@ -103,78 +164,54 @@ func IndexFile(db *sql.DB, path string) {
 	}
 }
 
-func getLanguage(ext string) *sitter.Language {
-	switch ext {
-	case "go":
-		return sitter.NewLanguage(ts_go.Language())
-	default:
-		return sitter.NewLanguage(ts_c.Language())
+// Reports whether a func is anywhere under n
+func hasFunc(g *Grammar, n *sitter.Node) bool {
+	for i := uint(0); i < n.ChildCount(); i++ {
+		c := n.Child(i)
+		if g.funcs[c.Kind()] || hasFunc(g, c) {
+			return true
+		}
+	}
+	return false
+}
+
+func isChunk(g *Grammar, n *sitter.Node) bool {
+	kind := n.Kind()
+	if g.funcs[kind] || (g.extra != nil && g.extra(n)) {
+		return true
+	}
+	if !g.types[kind] || hasFunc(g, n) {
+		return false
+	}
+	// In C, `struct foo *p` is a struct_specifier too: only keep the ones that define a body
+	if strings.HasSuffix(kind, "_specifier") && n.ChildByFieldName("body") == nil {
+		return false
+	}
+	return true
+}
+
+func collect(g *Grammar, n *sitter.Node, code []byte, out *[]Chunk) {
+	if isChunk(g, n) {
+		*out = append(*out, Chunk{Kind: n.Kind(), Content: string(code[n.StartByte():n.EndByte()])})
+		return
+	}
+	for i := uint(0); i < n.ChildCount(); i++ {
+		collect(g, n.Child(i), code, out)
 	}
 }
 
-func scan(ext string, code []byte) []Chunk {
-	var results []Chunk
+func scan(g *Grammar, code []byte) []Chunk {
 	parser := sitter.NewParser()
 	defer parser.Close()
 
-	var lang *sitter.Language
-	if ext == "go" {
-		lang = sitter.NewLanguage(ts_go.Language())
-	} else {
-		lang = sitter.NewLanguage(ts_c.Language())
+	if err := parser.SetLanguage(sitter.NewLanguage(g.language())); err != nil {
+		fmt.Printf("Language error: %v\n", err)
+		return nil
 	}
-
-	parser.SetLanguage(lang)
 	tree := parser.Parse(code, nil)
 	defer tree.Close()
 
-	root := tree.RootNode()
-
-	var queries = map[string]string{
-		"c":  `[(function_definition) (struct_specifier)] @item`,
-		"go": `[(function_declaration) (method_declaration) (type_declaration)] @item`,
-	}
-
-	queryStr, ok := queries[ext]
-	if !ok {
-		fmt.Printf("Unsupported extension: %s\n", ext)
-		return nil
-	}
-
-	q, qErr := sitter.NewQuery(lang, queryStr)
-	if q == nil {
-		fmt.Printf("Query error: %v\n", qErr)
-		return nil
-	}
-	defer q.Close()
-
-	cursor := sitter.NewQueryCursor()
-	defer cursor.Close()
-
-	matches := cursor.Matches(q, root, code)
-
-	found := false
-	for {
-		match := matches.Next()
-		if match == nil {
-			break
-		}
-		found = true
-		for _, cap := range match.Captures {
-			start := cap.Node.StartByte()
-			end := cap.Node.EndByte()
-			results = append(results, Chunk{Kind: cap.Node.Kind(), Content: string(code[start:end])})
-		}
-	}
-
-	if !found {
-		fmt.Println("No matches. Root Kind:", root.Kind())
-		sexp := root.ToSexp()
-		if len(sexp) > 100 {
-			sexp = sexp[:100]
-		}
-		fmt.Println("First 100 chars of tree S-exp:", sexp)
-	}
-
+	var results []Chunk
+	collect(g, tree.RootNode(), code, &results)
 	return results
 }
