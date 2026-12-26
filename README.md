@@ -13,6 +13,7 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 - Naming a file puts its code first, like `bbb.c`, and naming a project helps, like `bbb battery`
 - Limit a search to one project or directory
 - Outlines a file or project: every function and type with its lines, about a tenth of the size of the code
+- Tells the agent which projects you have when it starts, with their languages and the first line of their README, so it knows what to look for. That is about 25 tokens a project in every session
 - Before each search, indexes again what changed under the folders you indexed, and forgets deleted files, so results and line numbers are never out of date. It only reads files whose time or size changed, so it adds about a tenth of a second
 - Nothing to run besides mai, and nothing leaves your machine except the results the agent asks for
 
@@ -23,6 +24,7 @@ mai watch <path>   # Re-index files under <path> as soon as they change
 mai search <query> # Search from the terminal
 mai outline <path> # Outline a file or folder from the terminal
 mai status         # Check that the indexes are in sync
+mai projects       # Show what mai tells the agent about your projects
 mai serve          # Run the MCP server on stdin and stdout
 ```
 

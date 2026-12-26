@@ -156,8 +156,44 @@ func search(db *sql.DB, args SearchArgs) (string, error) {
 	return formatResults(results), nil
 }
 
+/*
+Tells the agent what mai is for and which projects the user has, so it knows what to search
+without being asked. Agents like Claude Code put this in their system prompt.
+*/
+func instructions(db *sql.DB) string {
+	var b strings.Builder
+	b.WriteString("mai searches and outlines the user's own code in all of their projects below, not only the one you are in. " +
+		"Use search when they mention another project or something they wrote before, or to see how they already did something. " +
+		"Use outline to see the functions of a file or project with their lines, instead of reading it whole.\n")
+
+	projects, err := memory.Projects(db)
+	if err != nil || len(projects) == 0 {
+		b.WriteString("\nNo projects are indexed yet: the user can index them with `mai index <path>`.\n")
+		return b.String()
+	}
+	home, _ := os.UserHomeDir()
+	b.WriteString("\nTheir projects:\n")
+	for _, p := range projects {
+		path := p.Path
+		if rel, ok := strings.CutPrefix(path, home+"/"); ok && home != "" {
+			path = "~/" + rel
+		}
+		fmt.Fprintf(&b, "- %s", path)
+		if len(p.Languages) > 0 {
+			fmt.Fprintf(&b, " (%s)", strings.Join(p.Languages, ", "))
+		}
+		if p.About != "" {
+			fmt.Fprintf(&b, ": %s", p.About)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 func Serve(db *sql.DB) error {
-	server := mcp.NewServer(&mcp.Implementation{Name: "mai", Version: version}, nil)
+	// Up to date before listing the projects
+	memory.Refresh(db)
+	server := mcp.NewServer(&mcp.Implementation{Name: "mai", Version: version}, &mcp.ServerOptions{Instructions: instructions(db)})
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "search",

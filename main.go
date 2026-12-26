@@ -17,6 +17,7 @@ func usage() {
        mai search <query>
        mai outline <path>
        mai status
+       mai projects
        mai serve`)
 	os.Exit(1)
 }
@@ -53,7 +54,7 @@ func main() {
 			usage()
 		}
 		target = os.Args[2]
-	case "status", "serve":
+	case "status", "serve", "projects":
 	default:
 		usage()
 	}
@@ -115,6 +116,10 @@ func main() {
 		StartWatcher(db, target)
 	case "status":
 		memory.CheckSync(db)
+	case "projects":
+		memory.Out = io.Discard
+		memory.Refresh(db)
+		fmt.Print(instructions(db))
 	case "serve":
 		// stdout is for the protocol
 		memory.Out = os.Stderr

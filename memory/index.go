@@ -391,16 +391,13 @@ func AddRoot(db *sql.DB, root string) error {
 	return err
 }
 
-/*
-Indexes again what changed under every root since the last time, so a search never finds old code
-or line numbers that moved. Only files whose time or size changed are read, so this is quick.
-A root that is gone, like on a disk that isn't mounted, keeps its index.
-*/
-func Refresh(db *sql.DB) error {
-	rows, err := db.Query("SELECT path FROM roots")
+// The folders given to mai index, or outlined
+func Roots(db *sql.DB) ([]string, error) {
+	rows, err := db.Query("SELECT path FROM roots ORDER BY path")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	defer rows.Close()
 	var roots []string
 	for rows.Next() {
 		var r string
@@ -408,8 +405,19 @@ func Refresh(db *sql.DB) error {
 			roots = append(roots, r)
 		}
 	}
-	rows.Close()
+	return roots, rows.Err()
+}
 
+/*
+Indexes again what changed under every root since the last time, so a search never finds old code
+or line numbers that moved. Only files whose time or size changed are read, so this is quick.
+A root that is gone, like on a disk that isn't mounted, keeps its index.
+*/
+func Refresh(db *sql.DB) error {
+	roots, err := Roots(db)
+	if err != nil {
+		return err
+	}
 	for _, r := range roots {
 		if info, err := os.Stat(r); err == nil && info.IsDir() {
 			IndexRecursive(db, r)
