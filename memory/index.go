@@ -11,12 +11,16 @@ import (
 	"unsafe"
 
 	ts_kotlin "github.com/tree-sitter-grammars/tree-sitter-kotlin/bindings/go"
+	ts_lua "github.com/tree-sitter-grammars/tree-sitter-lua/bindings/go"
 	sitter "github.com/tree-sitter/go-tree-sitter"
+	ts_bash "github.com/tree-sitter/tree-sitter-bash/bindings/go"
 	ts_c "github.com/tree-sitter/tree-sitter-c/bindings/go"
 	ts_go "github.com/tree-sitter/tree-sitter-go/bindings/go"
 	ts_java "github.com/tree-sitter/tree-sitter-java/bindings/go"
 	ts_js "github.com/tree-sitter/tree-sitter-javascript/bindings/go"
 	ts_python "github.com/tree-sitter/tree-sitter-python/bindings/go"
+	ts_rust "github.com/tree-sitter/tree-sitter-rust/bindings/go"
+	ts_ts "github.com/tree-sitter/tree-sitter-typescript/bindings/go"
 )
 
 type Chunk struct {
@@ -25,6 +29,9 @@ type Chunk struct {
 	StartLine int
 	EndLine   int
 	Content   string
+
+	// Where it is in the file, to find the code no chunk has
+	startByte, endByte uint
 }
 
 /*
@@ -76,6 +83,28 @@ func isCInit(n *sitter.Node) bool {
 	return false
 }
 
+// A Lua `local f = function () end` or `M.f = function () end`
+func isLuaFunc(n *sitter.Node) bool {
+	if n.Kind() == "variable_declaration" && n.NamedChildCount() == 1 {
+		n = n.NamedChild(0)
+	}
+	if n.Kind() != "assignment_statement" {
+		return false
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		list := n.NamedChild(i)
+		if list.Kind() != "expression_list" {
+			continue
+		}
+		for j := uint(0); j < list.NamedChildCount(); j++ {
+			if list.NamedChild(j).Kind() == "function_definition" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 var (
 	grammarC = &Grammar{ts_c.Language,
 		set("function_definition", "preproc_function_def"),
@@ -97,7 +126,29 @@ var (
 	grammarKotlin = &Grammar{ts_kotlin.Language,
 		set("function_declaration", "secondary_constructor"),
 		set("class_declaration", "object_declaration"), nil}
+	tsFuncs = set("function_declaration", "generator_function_declaration", "method_definition")
+	tsTypes = set("class_declaration", "abstract_class_declaration", "interface_declaration",
+		"enum_declaration", "type_alias_declaration")
+	grammarTS   = &Grammar{ts_ts.LanguageTypescript, tsFuncs, tsTypes, isFuncVar}
+	grammarTSX  = &Grammar{ts_ts.LanguageTSX, tsFuncs, tsTypes, isFuncVar}
+	grammarRust = &Grammar{ts_rust.Language,
+		set("function_item", "macro_definition"),
+		set("struct_item", "enum_item", "union_item", "trait_item", "impl_item", "type_item"), nil}
+	grammarLua = &Grammar{ts_lua.Language,
+		set("function_declaration"),
+		set(), isLuaFunc}
+	grammarBash = &Grammar{ts_bash.Language,
+		set("function_definition"),
+		set(), nil}
 )
+
+// Top-level code that is not worth a chunk of its own
+var boring = set("preproc_include", "import_declaration", "import_statement", "import_from_statement",
+	"future_import_statement", "package_clause", "package_declaration", "package_header", "import_list",
+	"import_header", "use_declaration", "extern_crate_declaration", "mod_item")
+
+// Longest a chunk of top-level code gets before a new one starts
+const topLevelLines = 60
 
 var CodeExtensions = map[string]*Grammar{
 	".c":    grammarC,
@@ -113,6 +164,14 @@ var CodeExtensions = map[string]*Grammar{
 	".java": grammarJava,
 	".kt":   grammarKotlin,
 	".kts":  grammarKotlin,
+	".ts":   grammarTS,
+	".mts":  grammarTS,
+	".cts":  grammarTS,
+	".tsx":  grammarTSX,
+	".rs":   grammarRust,
+	".lua":  grammarLua,
+	".sh":   grammarBash,
+	".bash": grammarBash,
 }
 
 var IgnoredDirs = map[string]bool{
@@ -301,7 +360,7 @@ func isChunk(g *Grammar, n *sitter.Node) bool {
 
 /*
 Finds the name of what n defines.
-It is in a name field (Go, Python, JS, Java), at the end of a chain of declarators (C),
+It is in a name field (Go, Python, JS, Java, Lua's M.setup), at the end of a chain of declarators (C),
 or in the first child that has one (Go type_spec, JS variable_declarator).
 */
 func symbolName(n *sitter.Node, code []byte) string {
@@ -310,6 +369,10 @@ func symbolName(n *sitter.Node, code []byte) string {
 			return string(code[n.StartByte():n.EndByte()])
 		}
 		if c := n.ChildByFieldName("name"); c != nil {
+			// Not always an identifier: M.setup in Lua, Foo::bar in Rust
+			if text := string(code[c.StartByte():c.EndByte()]); len(text) <= 80 && !strings.Contains(text, "\n") {
+				return text
+			}
 			n = c
 			continue
 		}
@@ -332,14 +395,14 @@ func symbolName(n *sitter.Node, code []byte) string {
 
 /*
 Finds where the chunk of n starts: at the decorators or export around it,
-and at the comments right above it, so their words can be searched too.
+and at the comments and Rust attributes like #[test] right above it, so their words can be searched too.
 */
 func chunkStart(n *sitter.Node) *sitter.Node {
 	start := n
 	for p := n.Parent(); p != nil && (p.Kind() == "decorated_definition" || p.Kind() == "export_statement"); p = p.Parent() {
 		start = p
 	}
-	for prev := start.PrevSibling(); prev != nil && strings.Contains(prev.Kind(), "comment"); prev = prev.PrevSibling() {
+	for prev := start.PrevSibling(); prev != nil && (strings.Contains(prev.Kind(), "comment") || prev.Kind() == "attribute_item"); prev = prev.PrevSibling() {
 		// A blank line between them means the comment is about something else
 		if start.StartPosition().Row-prev.EndPosition().Row > 1 {
 			break
@@ -358,6 +421,8 @@ func collect(g *Grammar, n *sitter.Node, code []byte, out *[]Chunk) {
 			StartLine: int(start.StartPosition().Row) + 1,
 			EndLine:   int(n.EndPosition().Row) + 1,
 			Content:   string(code[start.StartByte():n.EndByte()]),
+			startByte: start.StartByte(),
+			endByte:   n.EndByte(),
 		})
 		return
 	}
@@ -378,6 +443,64 @@ func scan(g *Grammar, code []byte) []Chunk {
 	defer tree.Close()
 
 	var results []Chunk
-	collect(g, tree.RootNode(), code, &results)
-	return results
+	root := tree.RootNode()
+	collect(g, root, code, &results)
+	return append(results, topLevel(root, code, results)...)
+}
+
+/*
+Groups the top-level code that no chunk has, like the commands of a shell script or the body of a Python script,
+into chunks of up to about topLevelLines lines. Imports, comments and one-liners alone are left out.
+*/
+func topLevel(root *sitter.Node, code []byte, chunks []Chunk) []Chunk {
+	covered := func(n *sitter.Node) bool {
+		for _, c := range chunks {
+			if c.startByte < n.EndByte() && n.StartByte() < c.endByte {
+				return true
+			}
+		}
+		return false
+	}
+
+	var out []Chunk
+	var run []*sitter.Node
+	flush := func() {
+		interesting := false
+		for _, n := range run {
+			if !boring[n.Kind()] && !strings.Contains(n.Kind(), "comment") {
+				interesting = true
+			}
+		}
+		first, last := run[0], run[len(run)-1]
+		// Not a lone `return M` either
+		if interesting && len(bytes.TrimSpace(code[first.StartByte():last.EndByte()])) >= 30 {
+			out = append(out, Chunk{
+				Kind:      "top_level",
+				StartLine: int(first.StartPosition().Row) + 1,
+				EndLine:   int(last.EndPosition().Row) + 1,
+				Content:   string(code[first.StartByte():last.EndByte()]),
+				startByte: first.StartByte(),
+				endByte:   last.EndByte(),
+			})
+		}
+		run = nil
+	}
+
+	for i := uint(0); i < root.NamedChildCount(); i++ {
+		n := root.NamedChild(i)
+		if covered(n) {
+			if len(run) > 0 {
+				flush()
+			}
+			continue
+		}
+		if len(run) > 0 && n.EndPosition().Row-run[0].StartPosition().Row >= topLevelLines {
+			flush()
+		}
+		run = append(run, n)
+	}
+	if len(run) > 0 {
+		flush()
+	}
+	return out
 }

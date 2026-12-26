@@ -120,6 +120,10 @@ func countWords(words [][]string, weights []float64, r *SearchResult) float64 {
 			}
 		}
 	}
+	// A block of top-level code holds many unrelated words, so they say less about it than about a function
+	if r.Kind == "top_level" {
+		n *= 0.8
+	}
 	return n
 }
 

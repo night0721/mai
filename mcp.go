@@ -29,7 +29,11 @@ func formatResults(results []memory.SearchResult) string {
 	var b strings.Builder
 	for _, r := range results {
 		lines := strings.Split(r.Content, "\n")
-		fmt.Fprintf(&b, "--- %s:%d-%d %s %s ---\n", r.Path, r.StartLine, r.EndLine, r.Kind, r.Name)
+		fmt.Fprintf(&b, "--- %s:%d-%d %s", r.Path, r.StartLine, r.EndLine, r.Kind)
+		if r.Name != "" {
+			fmt.Fprintf(&b, " %s", r.Name)
+		}
+		b.WriteString(" ---\n")
 		if len(lines) > maxLines {
 			b.WriteString(strings.Join(lines[:maxLines], "\n"))
 			fmt.Fprintf(&b, "\n… %d more lines\n\n", len(lines)-maxLines)
