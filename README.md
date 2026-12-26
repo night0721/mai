@@ -1,22 +1,44 @@
 # mai
-mai (My AI) is an MCP server that lets coding agents like Claude Code and Codex search your code across all of your projects, not only the one they are working in, and see what is in a file or project without reading all of it.
+mai (My AI) is an MCP server that gives coding agents like Claude Code and Codex the code of all of your projects, not only the one they are working in.
 
-Ask the agent "how did I read the battery in my other bar?" or "where have I written a Wayland client before?" and it finds the function in another repo, with its path, without leaving the project you are in.
+An agent only sees the project it was started in. Ask it "how did I make a layer surface in Wayland before?" and it can't know which of your projects did, so it greps your home and reads whatever matches. With mai it gets the code, with its file and lines, in one call:
+```
+search "wayland layer shell surface"
+~/.nky/git/air/air.c:398-425 static void wayland_init(void)
+~/.nky/git/air/air.c:393-396 static const struct zwlr_layer_surface_v1_listener layer_surface_listener =
+```
+
+What that saves, measured on 36 of my projects (669k tokens of code):
+| To | Without mai | With mai |
+|---|---|---|
+| Find a function by what it does | grep for any of the words gives 289 files and 2,800 lines (median); for all of them misses it 18 times in 39 | The right one in the top 3 for 35 of 39 questions, in about 700 tokens |
+| See what is in a project | Read it: 12,600 tokens for ccc | Its outline: 1,000 tokens |
+| Find code copied between projects | Read all 669k tokens and compare | 46 groups in a second, 1,800 tokens |
+| Know you wrote it before | Remember it | Told right after writing it |
+
+The last two are how copies drift apart. mai found that vip's `replace_home` writes into the string it reads from, a bug that the newer copy in ccc fixed and vip never got. It finds both, says which changed last, and tells the agent the moment it writes a third.
 
 # Features
-- One local index for all of your projects, stored in `~/.local/share/mai/mai.db`
-- Follows `.gitignore`, so dependencies like a virtualenv and build output stay out. Files over 5000 lines are skipped too, as they are nearly always vendored or generated, like `stb_image.h` or `glad.c`
-- Splits C, Go, Python, JavaScript, TypeScript, Java, Kotlin, Rust, Lua and shell into functions, methods, classes and types with tree-sitter, with the comments and Rust attributes above them. In C also macros and globals like `keys[]` in a `config.h`
-- Code outside of functions, like the commands of a shell script, is kept in blocks of up to 60 lines
+**Search**
 - Keyword search with SQLite FTS5 that matches inside names too, so `battery` finds `getBattery`, and other forms of a word, so `gitignored` finds `gitignore`
 - Code with the most words of the query comes first, where rare words and words in a function or type name count more, then the best by BM25
 - Naming a file puts its code first, like `bbb.c`, and naming a project helps, like `bbb battery`
 - Limit a search to one project or directory
-- Outlines a file or project: every function and type with its lines, about a tenth of the size of the code
-- Finds code you copied between projects, also when it was renamed or edited since, and tells which copy changed last, so you see which copies drifted apart, like a fix that only one of them has. All of your projects take about a second
-- Tells Claude Code right after it writes a function that you already have one like it in another project, with where it is and when it last changed, so it can match the better copy or tell you that yours fixes a bug the others still have. Once a function a session, in about half a second
-- Tells the agent which projects you have when it starts, with their languages and the first line of their README, so it knows what to look for. That is about 25 tokens a project in every session
-- Before each search, indexes again what changed under the folders you indexed, and forgets deleted files, so results and line numbers are never out of date. It only reads files whose time or size changed, so it adds about a tenth of a second
+- The best 3 results come with their code and the rest as one line each, so the agent reads only what it needs
+
+**Outlines**
+- Every function and type of a file or project with its lines, about a tenth of the size of the code
+
+**Copies**
+- Finds code you copied between projects, also when it was renamed or edited since, and tells which copy changed last, so you see the copies that drifted apart, like a fix that only one of them has
+- Tells Claude Code right after it writes a function that you have one like it in another project, so it can match the better copy or tell you that yours fixes a bug the others still have. Once a function a session, in about half a second
+
+**Index**
+- One local index for all of your projects, stored in `~/.local/share/mai/mai.db`
+- Splits C, Go, Python, JavaScript, TypeScript, Java, Kotlin, Rust, Lua and shell into functions, methods, classes and types with tree-sitter, with the comments and Rust attributes above them. In C also macros and globals like `keys[]` in a `config.h`. Code outside of functions, like the commands of a shell script, is kept in blocks of up to 60 lines
+- Follows `.gitignore`, so dependencies like a virtualenv and build output stay out. Files over 5000 lines are skipped too, as they are nearly always vendored or generated, like `stb_image.h` or `glad.c`
+- Before each search, indexes again what changed under the folders you indexed, and forgets deleted files, so results and line numbers are never out of date. That adds about a tenth of a second
+- Tells the agent which projects you have when it starts, with their languages and the first line of their README, so it knows what to look for. That is about 25 tokens a project
 - Nothing to run besides mai, and nothing leaves your machine except the results the agent asks for
 
 # Usage
