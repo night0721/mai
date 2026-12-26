@@ -18,8 +18,10 @@ import (
 )
 
 type Chunk struct {
-	Kind    string
-	Content string
+	Kind      string
+	StartLine int
+	EndLine   int
+	Content   string
 }
 
 /*
@@ -158,7 +160,7 @@ func IndexFile(db *sql.DB, path string) {
 	fmt.Printf("Indexing %d chunks from %s...\n", len(chunks), path)
 
 	for _, c := range chunks {
-		if err := SaveChunk(db, path, c.Kind, c.Content); err != nil {
+		if err := SaveChunk(db, path, c); err != nil {
 			fmt.Printf("Save error: %v\n", err)
 		}
 	}
@@ -192,7 +194,12 @@ func isChunk(g *Grammar, n *sitter.Node) bool {
 
 func collect(g *Grammar, n *sitter.Node, code []byte, out *[]Chunk) {
 	if isChunk(g, n) {
-		*out = append(*out, Chunk{Kind: n.Kind(), Content: string(code[n.StartByte():n.EndByte()])})
+		*out = append(*out, Chunk{
+			Kind:      n.Kind(),
+			StartLine: int(n.StartPosition().Row) + 1,
+			EndLine:   int(n.EndPosition().Row) + 1,
+			Content:   string(code[n.StartByte():n.EndByte()]),
+		})
 		return
 	}
 	for i := uint(0); i < n.ChildCount(); i++ {

@@ -29,7 +29,7 @@ func formatResults(results []memory.SearchResult) string {
 	var b strings.Builder
 	for _, r := range results {
 		lines := strings.Split(r.Content, "\n")
-		fmt.Fprintf(&b, "--- %s (%s) ---\n", r.Path, r.Kind)
+		fmt.Fprintf(&b, "--- %s:%d-%d %s ---\n", r.Path, r.StartLine, r.EndLine, r.Kind)
 		if len(lines) > maxLines {
 			b.WriteString(strings.Join(lines[:maxLines], "\n"))
 			fmt.Fprintf(&b, "\n… %d more lines\n\n", len(lines)-maxLines)
@@ -74,7 +74,7 @@ func Serve(db *sql.DB) error {
 		Name: "search",
 		Description: "Search the user's own code across all of their indexed projects, not only the current one. " +
 			"Use it to find how they already solved something in another repo, where they wrote a function before, " +
-			"or to compare their implementations. Returns whole functions and types with the absolute path of their file. " +
+			"or to compare their implementations. Returns whole functions and types as path:start-end lines. " +
 			"It is a keyword search that also matches inside identifiers (\"battery\" finds getBattery and bat_read_battery), " +
 			"so search for words the code would contain, not a question. Words shorter than 3 characters are ignored.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args SearchArgs) (*mcp.CallToolResult, any, error) {

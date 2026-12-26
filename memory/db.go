@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     path TEXT,
     kind TEXT,
+    start_line INTEGER,
+    end_line INTEGER,
     content TEXT
 );
 
@@ -63,8 +65,9 @@ func InitDB(dbPath string) (*sql.DB, error) {
 	return db, nil
 }
 
-func SaveChunk(db *sql.DB, path, kind, content string) error {
-	_, err := db.Exec("INSERT INTO chunks (path, kind, content) VALUES (?, ?, ?)", path, kind, content)
+func SaveChunk(db *sql.DB, path string, c Chunk) error {
+	_, err := db.Exec("INSERT INTO chunks (path, kind, start_line, end_line, content) VALUES (?, ?, ?, ?, ?)",
+		path, c.Kind, c.StartLine, c.EndLine, c.Content)
 	return err
 }
 

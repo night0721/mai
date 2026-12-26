@@ -35,7 +35,7 @@ The agent gets one tool, `search`:
 | `path` | Only search under this directory (optional) |
 | `limit` | How many results, 10 by default (optional) |
 
-Each result is a whole function or type with the absolute path of its file. Long ones are cut at 80 lines.
+Each result is a whole function or type with its file and lines, like `/home/night/.nky/git/bbb/bbb.c:120-158`. Long ones are cut at 80 lines.
 
 # Configuration
 - `MAI_DB` sets where the index is kept, `$XDG_DATA_HOME/mai/mai.db` by default (`~/.local/share/mai/mai.db`).
@@ -53,7 +53,6 @@ $ go build -tags sqlite_fts5
 
 # Not supported
 - Other languages, like TypeScript, Rust, Lua and shell, are skipped. C++ is read with the C grammar
-- Line numbers in results
 - Search by meaning: a query only finds code that contains its words. Words shorter than 3 characters are ignored
 
 # Contributions

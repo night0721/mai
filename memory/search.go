@@ -7,9 +7,8 @@ import (
 )
 
 type SearchResult struct {
-	Content string
-	Path    string
-	Kind    string
+	Chunk
+	Path string
 }
 
 var wordRe = regexp.MustCompile(`[A-Za-z0-9_]+`)
@@ -42,7 +41,7 @@ func Search(db *sql.DB, query, scope string, topK int) ([]SearchResult, error) {
 	file := fileRe.FindString(query)
 
 	rows, err := db.Query(`
-		SELECT c.content, c.path, c.kind
+		SELECT c.content, c.path, c.kind, c.start_line, c.end_line
 		FROM fts_chunks f
 		JOIN chunks c ON f.rowid = c.id
 		WHERE fts_chunks MATCH ? AND (? = '' OR substr(c.path, 1, length(?)) = ?)
@@ -56,7 +55,7 @@ func Search(db *sql.DB, query, scope string, topK int) ([]SearchResult, error) {
 	var results []SearchResult
 	for rows.Next() {
 		var res SearchResult
-		if err := rows.Scan(&res.Content, &res.Path, &res.Kind); err != nil {
+		if err := rows.Scan(&res.Content, &res.Path, &res.Kind, &res.StartLine, &res.EndLine); err != nil {
 			return nil, err
 		}
 		results = append(results, res)
