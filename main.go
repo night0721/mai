@@ -19,7 +19,8 @@ func usage() {
        mai dupes [path]
        mai status
        mai projects
-       mai serve`)
+       mai serve
+       mai hook`)
 	os.Exit(1)
 }
 
@@ -59,12 +60,20 @@ func main() {
 		if len(os.Args) > 2 {
 			target = os.Args[2]
 		}
-	case "status", "serve", "projects":
+	case "status", "serve", "projects", "hook":
 	default:
 		usage()
 	}
 
 	path, err := dbPath()
+	// A hook that fails would show an error for every edit, so it says nothing instead
+	if mode == "hook" {
+		if db, err := memory.InitDB(path); err == nil {
+			hook(db, os.Stdin, os.Stdout)
+			db.Close()
+		}
+		return
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "DB Error: %v\n", err)
 		os.Exit(1)

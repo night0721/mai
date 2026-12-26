@@ -360,6 +360,22 @@ func IndexFile(db *sql.DB, path string) {
 }
 
 // Reports whether path is a root or inside one, so a search keeps it up to date
+// The chunks of the file at path as it is now, without saving them
+func ChunkFile(path string) ([]Chunk, error) {
+	grammar := CodeExtensions[strings.ToLower(filepath.Ext(path))]
+	if grammar == nil {
+		return nil, fmt.Errorf("%s: not a language mai knows", path)
+	}
+	code, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if lines := bytes.Count(code, []byte("\n")); lines > maxLines {
+		return nil, fmt.Errorf("%s: %d lines is likely vendored or generated", path, lines)
+	}
+	return scan(grammar, code), nil
+}
+
 func UnderRoot(db *sql.DB, path string) bool {
 	var n int
 	db.QueryRow("SELECT count(*) FROM roots WHERE path = ? OR substr(?, 1, length(path) + 1) = path || '/'", path, path).Scan(&n)

@@ -24,6 +24,8 @@ type Copy struct {
 	Project   string
 	// When its lines last changed, by git blame, or else when its file did
 	Changed time.Time
+	// How alike it is to the code it was found for, from 0 to 1
+	Alike float64
 }
 
 // Code that is in more than one place, the same or nearly
@@ -126,30 +128,24 @@ type pair struct {
 	sim  float64
 }
 
-/*
-Finds the functions and types that are in more than one place, at least minSim alike, or minSim-sameNameSlack
-when they have the same name, in different projects unless sameProject. With a scope, only the groups with a copy under it.
-Biggest first, by the lines that would go if each were in one place.
-*/
-func Dupes(db *sql.DB, scope string, minSim float64, sameProject bool) ([]DupeGroup, error) {
-	projects, err := Projects(db)
+// Every function and type that is long enough to compare, with its fingerprints
+func loadPrints(db *sql.DB) (copies []Copy, prints [][]uint64, projects []Project, err error) {
+	projects, err = Projects(db)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	rows, err := db.Query(`
 		SELECT path, name, COALESCE(signature, ''), start_line, end_line, content
 		FROM chunks WHERE kind != 'top_level'`)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	var copies []Copy
-	var prints [][]uint64
+	defer rows.Close()
 	for rows.Next() {
 		var c Copy
 		var content string
 		if err := rows.Scan(&c.Path, &c.Name, &c.Signature, &c.StartLine, &c.EndLine, &content); err != nil {
-			rows.Close()
-			return nil, err
+			return nil, nil, nil, err
 		}
 		if p := fingerprints(c.Path, content); p != nil {
 			c.Project = projectOf(projects, c.Path)
@@ -157,7 +153,82 @@ func Dupes(db *sql.DB, scope string, minSim float64, sameProject bool) ([]DupeGr
 			prints = append(prints, p)
 		}
 	}
-	rows.Close()
+	return copies, prints, projects, rows.Err()
+}
+
+// Reports whether a and b are alike enough to be copies: minSim alike, or less when they have one name
+func copiesOf(a, b *Copy, sim, minSim float64) bool {
+	if minSim >= 1 {
+		return sim >= 1
+	}
+	return sim >= minSim || (a.Name != "" && a.Name == b.Name && sim >= minSim-sameNameSlack)
+}
+
+// What a function or type was found to look like
+type Similar struct {
+	Copy
+	Matches []Copy
+}
+
+/*
+Finds the code in other projects that looks like the chunks of the file at path that are on any of lines,
+each a first and last line. The chunks are given, so a file that isn't indexed can be compared too.
+Most alike first, at most limit for each.
+*/
+func SimilarTo(db *sql.DB, path string, chunks []Chunk, lines [][2]int, minSim float64, limit int) ([]Similar, error) {
+	copies, prints, projects, err := loadPrints(db)
+	if err != nil {
+		return nil, err
+	}
+	project := projectOf(projects, path)
+	var found []Similar
+	for _, ch := range chunks {
+		touched := false
+		for _, l := range lines {
+			if ch.StartLine <= l[1] && ch.EndLine >= l[0] {
+				touched = true
+			}
+		}
+		mine := fingerprints(path, ch.Content)
+		if !touched || ch.Kind == "top_level" || mine == nil {
+			continue
+		}
+		t := &Copy{Path: path, Name: ch.Name, Signature: ch.Signature,
+			StartLine: ch.StartLine, EndLine: ch.EndLine, Project: project}
+		s := Similar{Copy: *t}
+		for j := range copies {
+			c := &copies[j]
+			// Copies inside its own project are on purpose more often than not
+			if c.Path == path || (project != "" && c.Project == project) {
+				continue
+			}
+			if sim := jaccard(mine, prints[j]); copiesOf(t, c, sim, minSim) {
+				m := *c
+				m.Alike = sim
+				s.Matches = append(s.Matches, m)
+			}
+		}
+		if len(s.Matches) > 0 {
+			sort.Slice(s.Matches, func(a, b int) bool { return s.Matches[a].Alike > s.Matches[b].Alike })
+			if len(s.Matches) > limit {
+				s.Matches = s.Matches[:limit]
+			}
+			found = append(found, s)
+		}
+	}
+	return found, nil
+}
+
+/*
+Finds the functions and types that are in more than one place, at least minSim alike, or minSim-sameNameSlack
+when they have the same name, in different projects unless sameProject. With a scope, only the groups with a copy under it.
+Biggest first, by the lines that would go if each were in one place.
+*/
+func Dupes(db *sql.DB, scope string, minSim float64, sameProject bool) ([]DupeGroup, error) {
+	copies, prints, _, err := loadPrints(db)
+	if err != nil {
+		return nil, err
+	}
 
 	// Smallest first: a pair can't be lowest alike when one has less than lowest of the fingerprints of the other
 	lowest := minSim - sameNameSlack
@@ -192,9 +263,7 @@ func Dupes(db *sql.DB, scope string, minSim float64, sameProject bool) ([]DupeGr
 					if !sameProject && copies[a].Project == copies[b].Project {
 						continue
 					}
-					s := jaccard(prints[a], prints[b])
-					sameName := copies[a].Name != "" && copies[a].Name == copies[b].Name
-					if s >= minSim || (sameName && s >= lowest) {
+					if s := jaccard(prints[a], prints[b]); copiesOf(&copies[a], &copies[b], s, minSim) {
 						found = append(found, pair{a, b, s})
 					}
 				}
@@ -273,27 +342,28 @@ func Dupes(db *sql.DB, scope string, minSim float64, sameProject bool) ([]DupeGr
 
 var committerTime = regexp.MustCompile(`(?m)^committer-time (\d+)$`)
 
-/*
-Finds when the lines of every copy last changed, newest first, to tell which copy is the latest.
-git blame knows it for each line; outside of git it is when the file changed.
-*/
+// Finds when the lines of c last changed: by git blame, or else when its file did
+func (c *Copy) FindChanged() {
+	out, err := exec.Command("git", "-C", filepath.Dir(c.Path), "blame", "--porcelain",
+		"-L", strconv.Itoa(c.StartLine)+","+strconv.Itoa(c.EndLine), "--", filepath.Base(c.Path)).Output()
+	if err == nil {
+		for _, m := range committerTime.FindAllStringSubmatch(string(out), -1) {
+			if t, err := strconv.ParseInt(m[1], 10, 64); err == nil && time.Unix(t, 0).After(c.Changed) {
+				c.Changed = time.Unix(t, 0)
+			}
+		}
+	}
+	if c.Changed.IsZero() {
+		if info, err := os.Stat(c.Path); err == nil {
+			c.Changed = info.ModTime()
+		}
+	}
+}
+
+// Finds when the lines of every copy last changed, newest first, to tell which copy is the latest
 func (g *DupeGroup) FindChanged() {
 	for i := range g.Copies {
-		c := &g.Copies[i]
-		out, err := exec.Command("git", "-C", filepath.Dir(c.Path), "blame", "--porcelain",
-			"-L", strconv.Itoa(c.StartLine)+","+strconv.Itoa(c.EndLine), "--", filepath.Base(c.Path)).Output()
-		if err == nil {
-			for _, m := range committerTime.FindAllStringSubmatch(string(out), -1) {
-				if t, err := strconv.ParseInt(m[1], 10, 64); err == nil && time.Unix(t, 0).After(c.Changed) {
-					c.Changed = time.Unix(t, 0)
-				}
-			}
-		}
-		if c.Changed.IsZero() {
-			if info, err := os.Stat(c.Path); err == nil {
-				c.Changed = info.ModTime()
-			}
-		}
+		g.Copies[i].FindChanged()
 	}
 	sort.SliceStable(g.Copies, func(i, j int) bool { return g.Copies[i].Changed.After(g.Copies[j].Changed) })
 }

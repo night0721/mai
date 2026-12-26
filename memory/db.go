@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS roots (
     path TEXT PRIMARY KEY
 );
 
+-- What the hook told an agent about in a session, to tell it once
+CREATE TABLE IF NOT EXISTS told (
+    session TEXT,
+    path TEXT,
+    name TEXT,
+    at INTEGER DEFAULT (unixepoch()),
+    PRIMARY KEY (session, path, name)
+);
+
 -- A match in a name counts 10 times one in the code, and one in the path 3 times
 INSERT INTO fts_chunks(fts_chunks, rank) VALUES ('rank', 'bm25(10.0, 3.0, 1.0)');
 

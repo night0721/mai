@@ -14,6 +14,7 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 - Limit a search to one project or directory
 - Outlines a file or project: every function and type with its lines, about a tenth of the size of the code
 - Finds code you copied between projects, also when it was renamed or edited since, and tells which copy changed last, so you see which copies drifted apart, like a fix that only one of them has. All of your projects take about a second
+- Tells Claude Code right after it writes a function that you already have one like it in another project, with where it is and when it last changed, so it can match the better copy or tell you that yours fixes a bug the others still have. Once a function a session, in about half a second
 - Tells the agent which projects you have when it starts, with their languages and the first line of their README, so it knows what to look for. That is about 25 tokens a project in every session
 - Before each search, indexes again what changed under the folders you indexed, and forgets deleted files, so results and line numbers are never out of date. It only reads files whose time or size changed, so it adds about a tenth of a second
 - Nothing to run besides mai, and nothing leaves your machine except the results the agent asks for
@@ -28,6 +29,7 @@ mai dupes [path]   # List code that is in more than one project, or that has a c
 mai status         # Check that the indexes are in sync
 mai projects       # Show what mai tells the agent about your projects
 mai serve          # Run the MCP server on stdin and stdout
+mai hook           # Run as a Claude Code hook after a file is written or edited
 ```
 
 Index your projects once, then add mai to your agent. New projects in a folder you indexed are found by themselves:
@@ -61,6 +63,27 @@ Dupes compares every function and type with every other by the pairs of tokens t
    ~/.nky/git/ccc/ccc.c:236-248 void replace_home(char *str) (2024-11-21)
    ~/.nky/git/vip/vip.c:729-739 void replace_home(char *path) (2024-11-12)
 ```
+
+To be told about copies as Claude Code writes code, add the hook to `~/.claude/settings.json`:
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [{ "type": "command", "command": "mai hook 2>/dev/null || true" }]
+      }
+    ]
+  }
+}
+```
+It looks only at the functions that were written or changed, and finds the ones at least 60% alike in other projects, or 45% with the same name. Claude then sees:
+```
+mai: the user already has code like what you just wrote, in their other projects.
+- int readch(void) (~/.nky/git/vip/vip.c:508-561) is like:
+  ~/.nky/git/ccc/ccc.c:1535-1588 int readch(void), 100% alike, changed 2024-11-17
+```
+A file in a folder you indexed is indexed again; any other file, like one in `/tmp`, is only compared and not kept. When it finds nothing, or anything goes wrong, it says nothing.
 
 # Configuration
 - `MAI_DB` sets where the index is kept, `$XDG_DATA_HOME/mai/mai.db` by default (`~/.local/share/mai/mai.db`).
