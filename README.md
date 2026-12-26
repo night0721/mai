@@ -1,5 +1,5 @@
 # mai
-mai (My AI) is an MCP server that lets coding agents like Claude Code and Codex search your code across all of your projects, not only the one they are working in.
+mai (My AI) is an MCP server that lets coding agents like Claude Code and Codex search your code across all of your projects, not only the one they are working in, and see what is in a file or project without reading all of it.
 
 Ask the agent "how did I read the battery in my other bar?" or "where have I written a Wayland client before?" and it finds the function in another repo, with its path, without leaving the project you are in.
 
@@ -12,6 +12,7 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 - Code with the most words of the query comes first, where rare words and words in a function or type name count more, then the best by BM25
 - Naming a file puts its code first, like `bbb.c`, and naming a project helps, like `bbb battery`
 - Limit a search to one project or directory
+- Outlines a file or project: every function and type with its lines, about a tenth of the size of the code
 - Before each search, indexes again what changed under the folders you indexed, and forgets deleted files, so results and line numbers are never out of date. It only reads files whose time or size changed, so it adds about a tenth of a second
 - Nothing to run besides mai, and nothing leaves your machine except the results the agent asks for
 
@@ -20,6 +21,7 @@ Ask the agent "how did I read the battery in my other bar?" or "where have I wri
 mai index <path>   # Index a project, or a folder of projects
 mai watch <path>   # Re-index files under <path> as soon as they change
 mai search <query> # Search from the terminal
+mai outline <path> # Outline a file or folder from the terminal
 mai status         # Check that the indexes are in sync
 mai serve          # Run the MCP server on stdin and stdout
 ```
@@ -31,14 +33,17 @@ claude mcp add --scope user mai -- mai serve # Claude Code
 codex mcp add mai -- mai serve               # Codex
 ```
 
-The agent gets one tool, `search`:
-| Argument | Meaning |
-|---|---|
-| `query` | Words the code would contain, like names of functions, types or files |
-| `path` | Only search under this directory (optional) |
-| `limit` | How many results, 10 by default (optional) |
+The agent gets two tools:
+| Tool | Argument | Meaning |
+|---|---|---|
+| `search` | `query` | Words the code would contain, like names of functions, types or files |
+| | `path` | Only search under this directory (optional) |
+| | `limit` | How many results, 10 by default (optional) |
+| `outline` | `path` | A file, or a folder like a project |
 
-Each result is a whole function or type with its file and lines, like `/home/night/.nky/git/bbb/bbb.c:120-158`. Long ones are cut at 80 lines.
+Each search result is a whole function or type with its file and lines, like `/home/night/.nky/git/bbb/bbb.c:120-158`. Long ones are cut at 80 lines.
+
+An outline has a line for each function, type and block of top-level code, like `236-248 void replace_home(char *str)`. A folder's outline leaves out the top-level code and stops at 400 lines. A file or folder that isn't indexed yet is indexed first, and the folder is kept up to date like the ones you indexed.
 
 # Configuration
 - `MAI_DB` sets where the index is kept, `$XDG_DATA_HOME/mai/mai.db` by default (`~/.local/share/mai/mai.db`).

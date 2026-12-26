@@ -25,8 +25,10 @@ import (
 )
 
 type Chunk struct {
-	Kind      string
-	Name      string
+	Kind string
+	Name string
+	// What declares it without its body, like `static int cp_width(unsigned cp)`
+	Signature string
 	StartLine int
 	EndLine   int
 	Content   string
@@ -146,7 +148,7 @@ var (
 // Top-level code that is not worth a chunk of its own
 var boring = set("preproc_include", "import_declaration", "import_statement", "import_from_statement",
 	"future_import_statement", "package_clause", "package_declaration", "package_header", "import_list",
-	"import_header", "use_declaration", "extern_crate_declaration", "mod_item")
+	"import_header", "import", "package", "use_declaration", "extern_crate_declaration", "mod_item")
 
 // Longest a chunk of top-level code gets before a new one starts
 const topLevelLines = 60
@@ -357,6 +359,20 @@ func IndexFile(db *sql.DB, path string) {
 	}
 }
 
+// Reports whether path is a root or inside one, so a search keeps it up to date
+func UnderRoot(db *sql.DB, path string) bool {
+	var n int
+	db.QueryRow("SELECT count(*) FROM roots WHERE path = ? OR substr(?, 1, length(path) + 1) = path || '/'", path, path).Scan(&n)
+	return n > 0
+}
+
+// Indexes the file at path again if it changed since it was, or never was
+func IndexIfChanged(db *sql.DB, path string) {
+	if info, err := os.Stat(path); err == nil && changed(db, path, info) {
+		IndexFile(db, path)
+	}
+}
+
 /*
 Remembers root, so a search indexes again what changed under it.
 A root inside another one is left out, and roots inside this one are replaced by it.
@@ -463,6 +479,51 @@ func symbolName(n *sitter.Node, code []byte) string {
 	return ""
 }
 
+// Longest a signature gets before it is cut
+const signatureLength = 160
+
+// Puts text on one line and cuts it at signatureLength
+func oneLine(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if len(text) > signatureLength {
+		text = strings.TrimRightFunc(text[:signatureLength], func(r rune) bool { return r > 127 }) + "…"
+	}
+	return text
+}
+
+/*
+Finds what declares n: everything before its body, like `void replace_home(char *str)` or `class Foo(Base):`,
+or else its first line, like `const draw = (ctx) => {`.
+*/
+func signature(n *sitter.Node, code []byte) string {
+	text := string(code[n.StartByte():n.EndByte()])
+	if body := n.ChildByFieldName("body"); body != nil && body.StartByte() > n.StartByte() {
+		text = string(code[n.StartByte():body.StartByte()])
+	} else if i := strings.IndexByte(text, '\n'); i >= 0 {
+		text = text[:i]
+	}
+	return oneLine(text)
+}
+
+// The last line of n. A C #define ends with its newline, which tree-sitter counts as the start of the next line
+func endLine(n *sitter.Node) int {
+	end := n.EndPosition()
+	if end.Column == 0 && end.Row > n.StartPosition().Row {
+		return int(end.Row)
+	}
+	return int(end.Row) + 1
+}
+
+// The first line of text that has something on it
+func firstLine(text string) string {
+	for _, l := range strings.Split(text, "\n") {
+		if strings.TrimSpace(l) != "" {
+			return oneLine(l)
+		}
+	}
+	return ""
+}
+
 /*
 Finds where the chunk of n starts: at the decorators or export around it,
 and at the comments and Rust attributes like #[test] right above it, so their words can be searched too.
@@ -485,11 +546,19 @@ func chunkStart(n *sitter.Node) *sitter.Node {
 func collect(g *Grammar, n *sitter.Node, code []byte, out *[]Chunk) {
 	if isChunk(g, n) {
 		start := chunkStart(n)
+		name, sig := symbolName(n, code), signature(n, code)
+		// `typedef struct {` says nothing until its name, which comes after the body
+		if strings.HasSuffix(sig, "{") && name != "" && !strings.Contains(sig, name) {
+			sig += " … } " + name
+		} else {
+			sig = strings.TrimSpace(strings.TrimSuffix(sig, "{"))
+		}
 		*out = append(*out, Chunk{
 			Kind:      n.Kind(),
-			Name:      symbolName(n, code),
+			Name:      name,
+			Signature: sig,
 			StartLine: int(start.StartPosition().Row) + 1,
-			EndLine:   int(n.EndPosition().Row) + 1,
+			EndLine:   endLine(n),
 			Content:   string(code[start.StartByte():n.EndByte()]),
 			startByte: start.StartByte(),
 			endByte:   n.EndByte(),
@@ -535,19 +604,22 @@ func topLevel(root *sitter.Node, code []byte, chunks []Chunk) []Chunk {
 	var out []Chunk
 	var run []*sitter.Node
 	flush := func() {
-		interesting := false
+		// The first code that isn't an import or a comment, to say what the chunk has
+		var interesting *sitter.Node
 		for _, n := range run {
 			if !boring[n.Kind()] && !strings.Contains(n.Kind(), "comment") {
-				interesting = true
+				interesting = n
+				break
 			}
 		}
 		first, last := run[0], run[len(run)-1]
 		// Not a lone `return M` either
-		if interesting && len(bytes.TrimSpace(code[first.StartByte():last.EndByte()])) >= 30 {
+		if interesting != nil && len(bytes.TrimSpace(code[first.StartByte():last.EndByte()])) >= 30 {
 			out = append(out, Chunk{
 				Kind:      "top_level",
+				Signature: firstLine(string(code[interesting.StartByte():interesting.EndByte()])),
 				StartLine: int(first.StartPosition().Row) + 1,
-				EndLine:   int(last.EndPosition().Row) + 1,
+				EndLine:   endLine(last),
 				Content:   string(code[first.StartByte():last.EndByte()]),
 				startByte: first.StartByte(),
 				endByte:   last.EndByte(),

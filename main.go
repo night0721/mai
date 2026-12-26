@@ -15,6 +15,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `Usage: mai index <path>
        mai watch <path>
        mai search <query>
+       mai outline <path>
        mai status
        mai serve`)
 	os.Exit(1)
@@ -47,7 +48,7 @@ func main() {
 	mode := os.Args[1]
 	target := ""
 	switch mode {
-	case "index", "watch", "search":
+	case "index", "watch", "search", "outline":
 		if len(os.Args) < 3 {
 			usage()
 		}
@@ -99,6 +100,14 @@ func main() {
 		out, err := search(db, SearchArgs{Query: target})
 		if err != nil {
 			fmt.Printf("Search error: %v\n", err)
+			return
+		}
+		fmt.Print(out)
+	case "outline":
+		memory.Out = io.Discard
+		out, err := outline(db, OutlineArgs{Path: target})
+		if err != nil {
+			fmt.Printf("Outline error: %v\n", err)
 			return
 		}
 		fmt.Print(out)

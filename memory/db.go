@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     path TEXT,
     kind TEXT,
     name TEXT,
+    signature TEXT,
     start_line INTEGER,
     end_line INTEGER,
     content TEXT
@@ -87,12 +88,23 @@ func InitDB(dbPath string) (*sql.DB, error) {
 	if _, err := db.Exec(Schema); err != nil {
 		return nil, err
 	}
+
+	// An index made before signatures were kept gets them by reading every file again on the next search
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM pragma_table_info('chunks') WHERE name = 'signature'").Scan(&n); err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		if _, err := db.Exec("ALTER TABLE chunks ADD COLUMN signature TEXT; DELETE FROM files;"); err != nil {
+			return nil, err
+		}
+	}
 	return db, nil
 }
 
 func SaveChunk(tx *sql.Tx, path string, c Chunk) error {
-	_, err := tx.Exec("INSERT INTO chunks (path, kind, name, start_line, end_line, content) VALUES (?, ?, ?, ?, ?, ?)",
-		path, c.Kind, c.Name, c.StartLine, c.EndLine, c.Content)
+	_, err := tx.Exec("INSERT INTO chunks (path, kind, name, signature, start_line, end_line, content) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		path, c.Kind, c.Name, c.Signature, c.StartLine, c.EndLine, c.Content)
 	return err
 }
 

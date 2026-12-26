@@ -187,3 +187,27 @@ func Search(db *sql.DB, query, scope string, topK int) ([]SearchResult, error) {
 	}
 	return results, nil
 }
+
+// Every chunk of the file at path, or of every file under it, in the order they are in the files
+func Outline(db *sql.DB, path string) ([]SearchResult, error) {
+	prefix := strings.TrimSuffix(path, "/") + "/"
+	rows, err := db.Query(`
+		SELECT path, kind, name, COALESCE(signature, ''), start_line, end_line
+		FROM chunks
+		WHERE path = ? OR substr(path, 1, length(?)) = ?
+		ORDER BY path, start_line`, path, prefix, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []SearchResult
+	for rows.Next() {
+		var r SearchResult
+		if err := rows.Scan(&r.Path, &r.Kind, &r.Name, &r.Signature, &r.StartLine, &r.EndLine); err != nil {
+			return nil, err
+		}
+		results = append(results, r)
+	}
+	return results, rows.Err()
+}

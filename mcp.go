@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -14,6 +15,87 @@ import (
 
 // Longest a chunk gets in a result; the agent can read the file for the rest
 const maxLines = 80
+
+// Longest an outline of a folder gets; a smaller folder or one file has the rest
+const maxOutline = 400
+
+type OutlineArgs struct {
+	Path string `json:"path" jsonschema:"A file, or a folder like the absolute path of a project"`
+}
+
+/*
+Lists the chunks of a file with their lines, or of every file in a folder without its top-level code.
+A file or folder that isn't indexed yet is indexed first, and a folder stays indexed for searches.
+*/
+func outline(db *sql.DB, args OutlineArgs) (string, error) {
+	if strings.TrimSpace(args.Path) == "" {
+		return "", fmt.Errorf("path is empty")
+	}
+	path, err := filepath.Abs(args.Path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+
+	if err := memory.Refresh(db); err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		if !memory.UnderRoot(db, path) {
+			memory.IndexRecursive(db, path)
+			if err := memory.AddRoot(db, path); err != nil {
+				return "", err
+			}
+		}
+	} else {
+		if !memory.Supported(path) {
+			return "", fmt.Errorf("mai can't split %s files into functions", filepath.Ext(path))
+		}
+		memory.IndexIfChanged(db, path)
+	}
+
+	chunks, err := memory.Outline(db, path)
+	if err != nil {
+		return "", err
+	}
+	if len(chunks) == 0 {
+		return "No functions or types in " + path, nil
+	}
+
+	var b strings.Builder
+	if !info.IsDir() {
+		fmt.Fprintf(&b, "%s\n", path)
+		for _, c := range chunks {
+			if c.Kind == "top_level" {
+				fmt.Fprintf(&b, "%d-%d top-level code: %s\n", c.StartLine, c.EndLine, c.Signature)
+			} else {
+				fmt.Fprintf(&b, "%d-%d %s\n", c.StartLine, c.EndLine, c.Signature)
+			}
+		}
+		return b.String(), nil
+	}
+
+	lines, file := 0, ""
+	for i, c := range chunks {
+		if c.Kind == "top_level" {
+			continue
+		}
+		if lines >= maxOutline {
+			fmt.Fprintf(&b, "… and %d more. Outline a smaller folder or one file for the rest\n", len(chunks)-i)
+			break
+		}
+		if c.Path != file {
+			file = c.Path
+			fmt.Fprintf(&b, "%s\n", strings.TrimPrefix(file, path+"/"))
+		}
+		fmt.Fprintf(&b, "  %d-%d %s\n", c.StartLine, c.EndLine, c.Signature)
+		lines++
+	}
+	return path + "\n" + b.String(), nil
+}
 
 type SearchArgs struct {
 	Query string `json:"query" jsonschema:"Words likely to be in the code, like names of functions, types, variables or files. Any of them can match, and more matches rank higher"`
@@ -87,6 +169,20 @@ func Serve(db *sql.DB) error {
 			"Matches in function and type names rank highest, then in the path, so a project or file name narrows it down.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args SearchArgs) (*mcp.CallToolResult, any, error) {
 		out, err := search(db, args)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: out}}}, nil, nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "outline",
+		Description: "List every function, method, type and block of top-level code in a file, as `start-end signature` lines, " +
+			"or in every file of a folder like a project. Much smaller than reading the file: use it to find your way in a file " +
+			"or project before reading only the lines you need. Works in any project, also the one you are in, " +
+			"for C, Go, Python, JavaScript, TypeScript, Java, Kotlin, Rust, Lua and shell.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, args OutlineArgs) (*mcp.CallToolResult, any, error) {
+		out, err := outline(db, args)
 		if err != nil {
 			return nil, nil, err
 		}
